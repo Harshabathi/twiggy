@@ -240,3 +240,52 @@ def test_services_validate_without_rest(sessions):
         with pytest.raises(services.ServiceError) as exc:
             services.search_restaurants(db, user, services.SearchFilters(limit=0))
         assert exc.value.code == services.AuthErrorCode.VALIDATION_ERROR
+
+
+@pytest.mark.parametrize(
+    "diet, allergens, query, same_as",
+    [
+        ("jain", [], "jain", {}),
+        ("jain", [], "  Jain ", {}),
+        ("nonveg", [], "veg", {"veg_only": True}),
+        ("veg", [], "Vegetarian", {"veg_only": True}),
+        ("eggetarian", [], "eggetarian", {}),
+        ("nonveg", ["gluten"], "gluten free", {}),
+        ("nonveg", ["peanut"], "no peanuts", {}),
+        ("nonveg", ["tree_nut"], "no tree nut", {}),
+        ("nonveg", [], "dessert", {"cuisine": "Desserts"}),
+        ("veg", ["dairy"], "desserts", {"cuisine": "Desserts"}),
+    ],
+)
+def test_query_read_as_filter(client, diet, allergens, query, same_as):
+    headers = auth(client, diet, allergens, budget=1000)
+    result = search(client, headers, query=query, limit=50)
+    assert result == search(client, headers, limit=50, **same_as)
+    assert result["restaurants"]
+    for d in dishes_of(result):
+        assert d["safe"] and d["matched_by"] is None
+        assert not set(allergens) & set(d["allergens"])
+
+
+@pytest.mark.parametrize(
+    "diet, allergens, query",
+    [
+        ("nonveg", [], "jain"),
+        ("veg", [], "jain"),
+        ("veg", [], "eggetarian"),
+        ("veg", [], "veg biryani"),
+        ("nonveg", [], "gluten free"),
+        ("nonveg", ["peanut"], "no dairy"),
+        ("nonveg", ["peanut"], "no nuts"),  # covers tree nuts too, which are not in the profile
+    ],
+)
+def test_query_still_searched_as_a_name(client, diet, allergens, query):
+    headers = auth(client, diet, allergens, budget=1000)
+    result = search(client, headers, query=query, limit=50)
+    assert all(d["matched_by"] is not None for d in dishes_of(result))
+    assert result != search(client, headers, limit=50)
+
+
+def test_dessert_query_with_a_cuisine_is_a_name(client):
+    result = search(client, auth(client), query="dessert", cuisine="Chinese", limit=50)
+    assert all(d["matched_by"] for d in dishes_of(result))
