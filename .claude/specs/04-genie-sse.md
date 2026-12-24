@@ -49,7 +49,8 @@ streamable_http_client(f"{public_base_url}/mcp", http_client=http)  # passed to 
 3. If the human-in-the-loop gate (below) passes, the server calls `place_order` itself. The model is not involved.
 4. Otherwise drop any pending confirmation, call `view_cart`, and run the model loop, at most 8 rounds.
 5. After a successful `preview_order`, stop the loop: run no further tool calls, send `preview`, then a `message` built by the server from `PreviewOut` (items, total, address, ETA, "Reply yes to place the order").
-6. Save the session.
+6. If a turn changed the cart and the model ended without a preview, the server calls `preview_order` itself and shows it. Not when the reply ends in a question, the cart is empty, or a preview already failed.
+7. Save the session.
 
 ### Human-in-the-loop gate
 `place_order` runs only if **all** of these hold. No prompt, model output, tool result or request field can override one.
@@ -123,7 +124,7 @@ All deterministic and pure except `tighten_profile`:
 - `tighten_profile(db, user, message) -> bool` — recognises stated allergies ("no peanuts", "allergic to dairy") for the dataset's allergens (dairy, egg, gluten, peanut, shellfish, soy, tree_nut) and stated diets ("I'm vegetarian", "Jain"). It only adds allergens or moves to a stricter diet, never loosens. It saves to the profile, so `add_to_cart` enforces it for the MCP call that follows.
 
 ### Model
-- A small provider interface in `backend/agent.py`: given history and tool definitions, return text, tool calls and token usage. Implementations: Gemini (`google-genai`) and OpenRouter (`openai`), chosen by `llm_provider`. Tests use a scripted fake.
+- A small provider interface in `backend/llm.py`: given history and tool definitions, return text, tool calls and token usage. Implementations: Gemini (`google-genai`) and OpenRouter (`openai`), chosen by `llm_provider`. Tests use a scripted fake.
 - Tool definitions come from `list_tools()`, not a second hand-written list.
 - `gemini-2.5-flash`, the default in `CLAUDE.md` and `config.py`, was shut down on the Gemini API on 1 December 2026 and is now rerouted to `gemini-3.5-flash-lite` ([deprecations](https://aistudio.google.com/docs/deprecations)). Set that ID as the default. Before building, confirm the ID, its function-calling format (including thought signatures that must be kept in history) and its price in Google's docs.
 - `cost_usd` = tokens × `llm_input_usd_per_mtok` / `llm_output_usd_per_mtok` from settings, or `null` if they are unset.
@@ -160,7 +161,8 @@ No frontend changes. The React chat UI is a later step.
 - `README.md` — how to set a key and call `/api/chat`.
 
 ## Files to create
-- `backend/agent.py` — MCP client, turn loop, providers.
+- `backend/agent.py` — MCP client and turn loop.
+- `backend/llm.py` — the Gemini and OpenRouter providers.
 - `backend/routers/chat.py` — the SSE route.
 - `backend/tests/test_chat.py`
 
@@ -182,6 +184,8 @@ No new dependencies (`google-genai`, `openai`, `sse-starlette` and `httpx` are i
 - A restriction stated in chat stays in the profile until the user changes it with `PUT /api/auth/profile`.
 - The multi-turn, clarification and search-match rules are model behaviour: code limits what can go wrong, but cannot guarantee the wording. Live tests and evals (M6) check them.
 - Name matching is by substring, so "egg" also matches "eggplant".
+- "Fully sent" means handed to the web server; delivery to the screen cannot be proven.
+- `done.tool_calls` includes the `view_cart` snapshot, which has no events of its own.
 - The gate covers Genie only. An external MCP client can call `preview_order` and `place_order` itself (see spec 03b).
 
 ## Definition of done

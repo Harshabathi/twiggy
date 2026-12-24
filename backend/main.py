@@ -11,8 +11,15 @@ from .database import Base, SessionLocal, engine
 from .mcp_server import create_mcp_app, create_mcp_server
 from .routers.auth import auth_router, eval_router
 from .routers.cart import cart_router, orders_router
+from .routers.chat import chat_router
 from .routers.restaurants import restaurants_router
-from .services import AuthErrorCode, CatalogErrorCode, ErrorCode, ServiceError
+from .services import (
+    AuthErrorCode,
+    CatalogErrorCode,
+    ChatErrorCode,
+    ErrorCode,
+    ServiceError,
+)
 
 logging.basicConfig(level=logging.INFO)
 
@@ -31,6 +38,9 @@ _STATUS = {
     ErrorCode.ALLERGEN_VIOLATION: 422,
     ErrorCode.DIET_VIOLATION: 422,
     ErrorCode.OUT_OF_DELIVERY_AREA: 422,
+    ChatErrorCode.SESSION_NOT_FOUND: 404,
+    ChatErrorCode.SESSION_BUSY: 409,
+    ChatErrorCode.LLM_UNAVAILABLE: 503,
 }
 
 
@@ -58,6 +68,8 @@ app.include_router(eval_router)
 app.include_router(restaurants_router)
 app.include_router(cart_router)
 app.include_router(orders_router)
+app.include_router(chat_router)
+app.state.mcp_app = mcp_app
 # Routes, not app.mount("/"): a mount there changes how REST 404s, 405s and slashes behave.
 app.router.routes.extend(Route(route.path, endpoint=mcp_app) for route in mcp_app.routes)
 
@@ -86,5 +98,3 @@ def validation_error(_: Request, exc: RequestValidationError):
 @app.get("/api/health")
 def health():
     return {"status": "ok"}
-
-# TODO: router for /api/chat (SSE)

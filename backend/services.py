@@ -6,11 +6,12 @@ import math
 import re
 import secrets
 import unicodedata
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 
 from passlib.context import CryptContext
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -19,6 +20,7 @@ from .models import (
     AuthToken,
     Cart,
     CartItem,
+    ChatSession,
     Confirmation,
     Dish,
     Order,
@@ -68,9 +70,17 @@ class CatalogErrorCode(str, Enum):
     ORDER_NOT_FOUND = "ORDER_NOT_FOUND"
 
 
+class ChatErrorCode(str, Enum):
+    SESSION_NOT_FOUND = "SESSION_NOT_FOUND"
+    SESSION_BUSY = "SESSION_BUSY"
+    LLM_UNAVAILABLE = "LLM_UNAVAILABLE"
+
+
 class ServiceError(Exception):
     def __init__(
-        self, code: ErrorCode | AuthErrorCode | CatalogErrorCode, message: str = ""
+        self,
+        code: ErrorCode | AuthErrorCode | CatalogErrorCode | ChatErrorCode,
+        message: str = "",
     ):
         self.code = code
         self.message = message
@@ -1042,3 +1052,204 @@ def cancel_order(db: Session, user: User, order_id: int) -> TrackOut:
     db.commit()
     logger.info("Cancelled order id=%s", order.id)
     return _track_out(order, now)
+
+
+# ---------------------------------------------------------------------------
+# Genie chat: what the user's own message says. Never call these on tool
+# results, history or restaurant text.
+# ---------------------------------------------------------------------------
+
+_AFFIRMATIVE = frozenset(
+    {
+        "yes", "y", "yeah", "yep", "yes please", "confirm", "confirmed", "yes confirm",
+        "place the order", "place order", "place it", "yes place the order",
+        "yes place order", "yes place it", "order it", "yes order it",
+        "go ahead", "yes go ahead", "haan", "haan ji", "ji haan",
+    }
+)
+_NEGATION = re.compile(r"\b(?:don'?t|do not|not|never|no need)\b")
+
+_MONEY = r"(\d[\d,]{0,8})"
+_SPEND_PATTERNS = tuple(
+    re.compile(pattern)
+    for pattern in (
+        rf"(?:₹|\brs\.?|\binr\b)\s*{_MONEY}",
+        rf"\b{_MONEY}\s*(?:rupees\b|rs\b|inr\b|₹)",
+        rf"\bbudget\s*(?:is\s*|of\s*|:\s*)?{_MONEY}\b",
+    )
+)
+_LOWER_BOUND = re.compile(r"\b(?:above|over|more than|at least|minimum)\s*(?:of\s*)?$")
+
+_DIET_STRICTNESS = ("nonveg", "eggetarian", "veg", "jain")
+_DIET_STATEMENT = re.compile(
+    r"\b(?:i'?m|i am|i eat)\s+(?:a\s+|an\s+)?(?:(?:pure|strict|strictly)\s+)?"
+    r"(vegetarian|veg|jain|eggetarian)\b"
+)
+_ALLERGEN = (
+    r"(?:peanuts?|groundnuts?|tree[ -]?nuts?|nuts?|dairy|milk|lactose|eggs?|gluten|wheat"
+    r"|shellfish|soya?)\b"
+)
+_ALLERGEN_LIST = rf"{_ALLERGEN}(?:\s*(?:,|and|or|&)\s*{_ALLERGEN})*"
+_ALLERGEN_PATTERNS = (
+    re.compile(rf"\b(?:allergic to|allergy to|no|without|avoid)\s+({_ALLERGEN_LIST})"),
+    re.compile(rf"\b({_ALLERGEN_LIST})[ -](?:allergy|allergies|free)\b"),
+)
+
+
+def _plain(message: str) -> str:
+    text = unicodedata.normalize("NFKC", message).lower().replace("\u2019", "'")
+    return " ".join(text.split())
+
+
+def is_affirmative(message: str) -> bool:
+    """True only when the whole message is a yes. Gates `place_order`."""
+    return " ".join(re.sub(r"[.,!]", " ", _plain(message)).split()) in _AFFIRMATIVE
+
+
+def is_cancel_request(message: str) -> bool:
+    text = _plain(message)
+    return bool(re.search(r"\bcancel\b", text)) and not _NEGATION.search(text)
+
+
+def parse_spend_limit(message: str) -> int | None:
+    """The lowest amount marked as money, or None. "30 minutes" is not money."""
+    text = _plain(message)
+    amounts = [
+        int(match.group(1).replace(",", ""))
+        for pattern in _SPEND_PATTERNS
+        for match in pattern.finditer(text)
+        if not _LOWER_BOUND.search(text[: match.start()])
+    ]
+    return min((a for a in amounts if 0 < a <= _MAX_INT), default=None)
+
+
+def _stated_allergens(text: str) -> list[str]:
+    names = []
+    for pattern in _ALLERGEN_PATTERNS:
+        for match in pattern.finditer(text):
+            if re.search(r"\bnot\s*$", text[: match.start()]):
+                continue
+            for name in re.findall(_ALLERGEN, match.group(1)):
+                names.append("nuts" if name == "nut" else name)
+    return _normalize_allergens(names)
+
+
+def tighten_profile(db: Session, user: User, message: str) -> bool:
+    """Save allergies and diet stated in chat, so every later check enforces them.
+
+    Only ever adds allergens or moves to a stricter diet. Returns True on change.
+    """
+    text = _plain(message)
+    changes: dict = {}
+    current = _normalize_allergens(user.allergens)
+    added = [name for name in _stated_allergens(text) if name not in current]
+    if added:
+        changes["allergens"] = current + added
+    stated = _DIET_STATEMENT.search(text)
+    if stated and user.diet in _DIET_STRICTNESS:
+        diet = {"vegetarian": "veg"}.get(stated.group(1), stated.group(1))
+        if _DIET_STRICTNESS.index(diet) > _DIET_STRICTNESS.index(user.diet):
+            changes["diet"] = diet
+    if changes:
+        update_profile(db, user, changes)
+    return bool(changes)
+
+
+# ---------------------------------------------------------------------------
+# Genie chat sessions
+# ---------------------------------------------------------------------------
+
+_SESSION_LEASE = timedelta(seconds=300)  # a crashed turn frees the session after this
+_HISTORY_TURNS = 20
+
+
+@dataclass
+class ChatState:
+    """One claimed session. `taken_*` is what the previous turn left to approve;
+    `pending_*` is what this turn leaves for the next one."""
+
+    id: str
+    user_id: int
+    history: list = field(default_factory=list)
+    taken_confirmation_id: str | None = None
+    taken_high_value: bool = False
+    taken_cart_conflict: str | None = None
+    pending_confirmation_id: str | None = None
+    pending_high_value: bool = False
+    pending_cart_conflict: str | None = None
+    max_total: int | None = None
+    asked_clarification: bool = False
+
+
+def claim_chat_session(db: Session, user: User, session_id: str | None) -> ChatState:
+    """Open or create a session and lock it for one turn.
+
+    Claiming also removes whatever was pending from the database, so only this
+    turn can use it, and only once.
+    """
+    now = _now()
+    if session_id is None:
+        row = ChatSession(
+            id=secrets.token_urlsafe(24),
+            user_id=user.id,
+            history=[],
+            busy_until=now + _SESSION_LEASE,
+            updated_at=now,
+        )
+        db.add(row)
+        db.commit()
+        return ChatState(id=row.id, user_id=user.id)
+
+    owned = (ChatSession.id == session_id, ChatSession.user_id == user.id)
+    claimed = db.execute(
+        update(ChatSession)
+        .where(*owned, or_(ChatSession.busy_until.is_(None), ChatSession.busy_until <= now))
+        .values(busy_until=now + _SESSION_LEASE)
+    )
+    if claimed.rowcount != 1:
+        db.rollback()
+        if db.scalar(select(ChatSession.id).where(*owned)) is None:
+            raise ServiceError(ChatErrorCode.SESSION_NOT_FOUND, "No such chat session")
+        raise ServiceError(ChatErrorCode.SESSION_BUSY, "A reply is still being written")
+
+    row = db.scalar(select(ChatSession).where(*owned))
+    state = ChatState(
+        id=row.id,
+        user_id=user.id,
+        history=list(row.history),
+        taken_confirmation_id=row.pending_confirmation_id,
+        taken_high_value=row.pending_high_value,
+        taken_cart_conflict=row.pending_cart_conflict,
+        max_total=row.max_total,
+        asked_clarification=row.asked_clarification,
+    )
+    row.pending_confirmation_id = None
+    row.pending_high_value = False
+    row.pending_cart_conflict = None
+    db.commit()
+    return state
+
+
+def _trim_history(history: list) -> list:
+    """Keep the last turns. Cutting at a user message never splits a tool pair."""
+    starts = [i for i, entry in enumerate(history) if entry["role"] == "user"]
+    return history[starts[-_HISTORY_TURNS] :] if len(starts) > _HISTORY_TURNS else history
+
+
+def save_chat_session(db: Session, state: ChatState) -> None:
+    """Store the turn's result and release the session."""
+    db.execute(
+        update(ChatSession)
+        .where(ChatSession.id == state.id, ChatSession.user_id == state.user_id)
+        .values(
+            history=_trim_history(state.history),
+            pending_confirmation_id=state.pending_confirmation_id,
+            pending_high_value=state.pending_high_value,
+            pending_cart_conflict=state.pending_cart_conflict,
+            max_total=state.max_total,
+            asked_clarification=state.asked_clarification,
+            busy_until=None,
+            updated_at=_now(),
+        )
+    )
+    db.commit()

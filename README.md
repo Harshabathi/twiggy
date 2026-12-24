@@ -73,6 +73,22 @@ Do not commit a real token.
 
 Errors come back as text with a code, for example `ALLERGEN_VIOLATION: Dish D0003 contains one of your allergens`.
 
+## Genie chat
+
+Set `GEMINI_API_KEY` in `.env` (or `LLM_PROVIDER=openrouter` with `OPENROUTER_API_KEY` and an OpenRouter model id in `LLM_MODEL`), then:
+
+```bash
+curl -N -X POST http://localhost:8000/api/chat \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"message":"something spicy under ₹300, no peanuts"}'
+```
+
+The reply is a stream of Server-Sent Events: `session`, `tool_call`, `tool_result`, `preview`, `order`, `message`, `done` and, when relevant, `profile_updated` or `error`. Send the `session_id` from the first event with later messages.
+
+- Nothing is ordered until a preview has been shown and your next message is a plain "yes". Above ₹2,000 it asks twice.
+- Allergies and a stricter diet stated in chat ("no peanuts", "I'm vegetarian") are saved to the profile. Undo with `PUT /api/auth/profile`. Only English phrasings are recognised.
+
 ## Hosting
 
 Set `PUBLIC_BASE_URL` to the address clients use. Requests to `/mcp` with any other non-local `Host` are refused.

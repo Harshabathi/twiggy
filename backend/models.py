@@ -120,6 +120,23 @@ class Confirmation(Base):
     high_value_asked_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
+class ChatSession(Base):
+    """Genie conversation state, kept here so a client cannot forge it."""
+
+    __tablename__ = "chat_sessions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # random token
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    history: Mapped[list] = mapped_column(JSON, default=list)
+    pending_confirmation_id: Mapped[str | None] = mapped_column(String(64))
+    pending_high_value: Mapped[bool] = mapped_column(Boolean, default=False)
+    pending_cart_conflict: Mapped[str | None] = mapped_column(String(10))  # dish id
+    max_total: Mapped[int | None] = mapped_column(Integer)
+    asked_clarification: Mapped[bool] = mapped_column(Boolean, default=False)
+    busy_until: Mapped[datetime | None] = mapped_column(DateTime)  # naive UTC
+    updated_at: Mapped[datetime] = mapped_column(DateTime)  # naive UTC
+
+
 class Order(Base):
     __tablename__ = "orders"
 
