@@ -8,6 +8,10 @@ const LABELS = {
   CROSS_RESTAURANT_CONFLICT: "One restaurant per cart",
   NOT_CANCELLABLE: "Order can no longer be cancelled",
   OUT_OF_DELIVERY_AREA: "Outside delivery area",
+  GROUP_NOT_FOUND: "No such group order",
+  NOT_GROUP_HOST: "Only the host can do that",
+  GROUP_NOT_OPEN: "Group order is closed",
+  GROUP_FULL: "Group order is full",
 };
 const BLOCKED = new Set(["ALLERGEN_VIOLATION", "DIET_VIOLATION"]);
 

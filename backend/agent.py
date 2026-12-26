@@ -23,6 +23,17 @@ logger = logging.getLogger(__name__)
 
 _MAX_ROUNDS = 8
 _CART_TOOLS = {"add_to_cart", "update_cart_item"}
+# place_order is the server's alone. Group orders are not run from the chat.
+_HIDDEN_TOOLS = {
+    "place_order",
+    "create_group_order",
+    "join_group_order",
+    "view_group_order",
+    "set_group_item",
+    "preview_group_order",
+    "unlock_group_order",
+    "place_group_order",
+}
 _ERROR_CODE = re.compile(r"Error executing tool \w+: ([A-Z]+(?:_[A-Z]+)+):")
 
 # A constant on purpose: restaurant and user data never go into the system prompt.
@@ -113,13 +124,13 @@ async def _mcp(mcp_app, token: str):
 
 
 async def _list_tools(mcp_app, token: str) -> list[dict]:
-    """The tools the model may see. place_order is the server's alone."""
+    """The tools the model may see."""
     async with _mcp(mcp_app, token) as client:
         listed = await client.list_tools()
     return [
         {"name": t.name, "description": t.description or "", "parameters": t.input_schema}
         for t in listed.tools
-        if t.name != "place_order"
+        if t.name not in _HIDDEN_TOOLS
     ]
 
 

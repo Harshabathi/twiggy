@@ -28,7 +28,7 @@ export default function ToolInspector({ tool }) {
       {open && (
         <pre
           id={panel}
-          className="mt-1 max-h-64 overflow-auto rounded-xl bg-slate-900 p-3 text-xs text-slate-100"
+          className="mt-1 max-h-64 overflow-auto rounded-2xl bg-ink p-3 text-xs text-slate-100"
         >
           {JSON.stringify({ arguments: tool.arguments, result: tool.result }, null, 2)}
         </pre>

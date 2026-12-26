@@ -5,7 +5,7 @@ import ToolInspector from "./ToolInspector.jsx";
 export default function MessageBubble({ message, thinking }) {
   if (message.role === "user") {
     return (
-      <li className="ml-auto max-w-[85%] rounded-xl bg-slate-800 px-4 py-2 text-sm break-words whitespace-pre-wrap text-white">
+      <li className="ml-auto max-w-[85%] rounded-2xl bg-ink px-4 py-2 text-sm break-words whitespace-pre-wrap text-white">
         <span className="sr-only">You: </span>
         {message.text}
       </li>
@@ -22,7 +22,7 @@ export default function MessageBubble({ message, thinking }) {
       {texts.map((text, i) => (
         <p
           key={i}
-          className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm break-words whitespace-pre-wrap"
+          className="rounded-2xl border border-slate-100 bg-white shadow-sm px-4 py-2 text-sm break-words whitespace-pre-wrap"
         >
           {text}
         </p>

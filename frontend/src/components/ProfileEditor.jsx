@@ -123,7 +123,7 @@ export default function ProfileEditor({ user, onSaved, onClose }) {
       ref={dialog}
       onClose={onClose}
       aria-labelledby="profile-title"
-      className="m-auto w-[min(28rem,calc(100%-2rem))] rounded-xl border border-slate-200 bg-white p-4 backdrop:bg-slate-900/40"
+      className="m-auto w-[min(28rem,calc(100%-2rem))] rounded-3xl border border-slate-100 bg-white p-5 backdrop:bg-slate-900/40"
     >
       <form onSubmit={save} className="flex flex-col gap-3">
         <h2 id="profile-title" className="text-lg font-semibold">

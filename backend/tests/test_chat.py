@@ -306,6 +306,7 @@ async def test_model_cannot_place_or_replace(sessions):
             says("That is from another restaurant. Replace your cart?"),
         )
         assert all("place_order" not in offered for _, _, offered in chat_.model.seen)
+        assert not [n for _, _, offered in chat_.model.seen for n in offered if "group" in n]
         assert not results(events, "place_order")
         assert results(events, "add_to_cart")[-1]["error_code"] == "CROSS_RESTAURANT_CONFLICT"
         assert [i.dish_id for i in chat_.cart().items] == ["D0001"]

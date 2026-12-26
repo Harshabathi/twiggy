@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     llm_output_usd_per_mtok: float | None = None
     confirmation_ttl_seconds: int = 300
     high_value_threshold: int = 2000
+    group_ttl_seconds: int = Field(7200, gt=0)  # life of a shared group link
     order_step_seconds: int = Field(30, gt=0)  # simulator time per status
     # Where clients reach this server. Render sets RENDER_EXTERNAL_URL itself.
     public_base_url: str = os.getenv("RENDER_EXTERNAL_URL", "http://localhost:8000")

@@ -116,6 +116,29 @@ Do not commit a real token.
 
 Errors come back as text with a code, for example `ALLERGEN_VIOLATION: Dish D0003 contains one of your allergens`.
 
+## Group orders
+
+A host orders from one restaurant for several people. In the web app, add a dish to your cart, choose **Start a group order with friends** and share the link. Friends sign up or log in, then add their own dishes. The host reviews the order, which locks it, and confirms. One order is delivered to the host.
+
+- Each dish is checked against the diet and allergens of the person who added it, both when added and again at checkout.
+- Friends see names, dishes and prices, never each other's profile or address.
+- The spend limit and the ₹2,000 double confirmation apply to the group total.
+- A link lasts 2 hours and takes at most 10 people.
+- Past orders count only the dishes the host added.
+
+MCP tools: `create_group_order`, `join_group_order`, `view_group_order`, `set_group_item`, `preview_group_order`, `unlock_group_order`, `place_group_order`. REST:
+
+| Route | Who |
+|---|---|
+| `POST /api/group-orders` `{restaurant_id}` | anyone, who becomes host |
+| `POST /api/group-orders/join` `{code}` | anyone with the code |
+| `GET /api/group-orders/{id}` | member |
+| `PUT /api/group-orders/{id}/items/{dish_id}` `{quantity}` (0 removes) | member, own dishes |
+| `DELETE /api/group-orders/{id}/items/{item_id}` | host |
+| `POST /api/group-orders/{id}/preview`, `/unlock`, `/place`, `/cancel` | host |
+
+Genie chat cannot run group orders; the group tools are hidden from it.
+
 ## Genie chat
 
 Set `GEMINI_API_KEY` in `.env` (or `LLM_PROVIDER=openrouter` with `OPENROUTER_API_KEY` and an OpenRouter model id in `LLM_MODEL`), then:

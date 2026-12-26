@@ -7,6 +7,7 @@ import re
 import secrets
 import unicodedata
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -24,6 +25,9 @@ from .models import (
     ChatSession,
     Confirmation,
     Dish,
+    GroupItem,
+    GroupMember,
+    GroupOrder,
     Order,
     OrderItem,
     Restaurant,
@@ -33,6 +37,9 @@ from .schemas import (
     CartItemOut,
     CartOut,
     DishOut,
+    GroupItemOut,
+    GroupOrderOut,
+    GroupPreviewOut,
     LastOrder,
     MenuOut,
     OrderItemOut,
@@ -80,10 +87,17 @@ class ChatErrorCode(str, Enum):
     LLM_UNAVAILABLE = "LLM_UNAVAILABLE"
 
 
+class GroupErrorCode(str, Enum):
+    GROUP_NOT_FOUND = "GROUP_NOT_FOUND"
+    NOT_GROUP_HOST = "NOT_GROUP_HOST"
+    GROUP_NOT_OPEN = "GROUP_NOT_OPEN"
+    GROUP_FULL = "GROUP_FULL"
+
+
 class ServiceError(Exception):
     def __init__(
         self,
-        code: ErrorCode | AuthErrorCode | CatalogErrorCode | ChatErrorCode,
+        code: ErrorCode | AuthErrorCode | CatalogErrorCode | ChatErrorCode | GroupErrorCode,
         message: str = "",
     ):
         self.code = code
@@ -540,20 +554,68 @@ def _dish_out(
 _HISTORY_ORDERS = 20
 
 
-def _past_orders(db: Session, user: User) -> list[Order]:
-    """The user's newest orders that were not cancelled, newest first."""
-    return list(
-        db.scalars(
-            select(Order)
-            .where(Order.user_id == user.id, Order.status != ORDER_CANCELLED)
-            .order_by(Order.id.desc())
-            .limit(_HISTORY_ORDERS)
-            .options(selectinload(Order.items), selectinload(Order.restaurant))
-        )
+@dataclass(frozen=True)
+class _PastLine:
+    dish_id: str
+    order_id: int
+    quantity: int
+
+
+@dataclass(frozen=True)
+class _PastOrder:
+    """What the user chose in one order. A copy, so reading it never edits the order."""
+
+    id: int
+    restaurant_id: str
+    restaurant: Restaurant
+    created_at: datetime
+    items: list[_PastLine]
+
+
+def _past_orders(db: Session, user: User) -> list[_PastOrder]:
+    """The user's newest orders that were not cancelled, newest first.
+
+    A group order counts only the dishes its host added, and not at all if none.
+    """
+    host_added = (
+        select(GroupItem.id)
+        .where(GroupItem.group_id == GroupOrder.id, GroupItem.user_id == Order.user_id)
+        .correlate(GroupOrder, Order)
+        .exists()
     )
+    only_friends = (
+        select(GroupOrder.id)
+        .where(GroupOrder.order_id == Order.id, ~host_added)
+        .correlate(Order)
+        .exists()
+    )
+    orders = db.scalars(
+        select(Order)
+        .where(Order.user_id == user.id, Order.status != ORDER_CANCELLED, ~only_friends)
+        .order_by(Order.id.desc())
+        .limit(_HISTORY_ORDERS)
+        .options(selectinload(Order.items), selectinload(Order.restaurant))
+    ).all()
+    groups = {
+        group.order_id: group
+        for group in db.scalars(
+            select(GroupOrder)
+            .where(GroupOrder.order_id.in_([order.id for order in orders]))
+            .options(selectinload(GroupOrder.items))
+        )
+    }
+
+    def lines(order: Order) -> list[_PastLine]:
+        group = groups.get(order.id)
+        chosen = order.items if group is None else [i for i in group.items if i.user_id == user.id]
+        return [_PastLine(i.dish_id, order.id, i.quantity) for i in chosen]
+
+    return [
+        _PastOrder(o.id, o.restaurant_id, o.restaurant, o.created_at, lines(o)) for o in orders
+    ]
 
 
-def _times_ordered(orders: list[Order]) -> Counter:
+def _times_ordered(orders: list[_PastOrder]) -> Counter:
     """How many of the orders had each dish id; quantity does not count."""
     return Counter(dish_id for order in orders for dish_id in {i.dish_id for i in order.items})
 
@@ -897,6 +959,117 @@ def _delivery_hash(user: User) -> str:
     return _hash_json([user.address, user.city, user.lat, user.lng])
 
 
+def _issue_confirmation(
+    db: Session, user: User, content_hash: str, total: int, now: datetime
+) -> Confirmation:
+    """Voids the user's earlier unused confirmations. The caller commits."""
+    db.execute(
+        delete(Confirmation).where(
+            Confirmation.user_id == user.id, Confirmation.used_at.is_(None)
+        )
+    )
+    confirmation = Confirmation(
+        id=secrets.token_urlsafe(32),
+        user_id=user.id,
+        cart_hash=content_hash,
+        delivery_hash=_delivery_hash(user),
+        total=total,
+        created_at=now,
+        expires_at=now + timedelta(seconds=settings.confirmation_ttl_seconds),
+    )
+    db.add(confirmation)
+    return confirmation
+
+
+def _load_confirmation(db: Session, user: User, confirmation_id: str, now: datetime) -> Confirmation:
+    """The user's confirmation, if it is unused and unexpired."""
+    confirmation = db.scalar(
+        select(Confirmation).where(
+            Confirmation.id == confirmation_id, Confirmation.user_id == user.id
+        )
+    )
+    if confirmation is None or confirmation.used_at or confirmation.expires_at <= now:
+        raise _invalid_confirmation()
+    return confirmation
+
+
+def _claim_confirmation(
+    db: Session,
+    user: User,
+    confirmation: Confirmation,
+    content_hash: str,
+    total: int,
+    high_value_confirmed: bool,
+    now: datetime,
+) -> None:
+    """Every order passes through here: same contents, asked twice if high, used once.
+
+    The caller commits the claim together with the order.
+    """
+    if (confirmation.cart_hash, confirmation.delivery_hash, confirmation.total) != (
+        content_hash,
+        _delivery_hash(user),
+        total,
+    ):
+        raise _invalid_confirmation()
+
+    if total > settings.high_value_threshold and confirmation.high_value_asked_at is None:
+        # The first call always asks, whatever the flag says.
+        db.rollback()  # keep nothing else this call changed
+        db.execute(
+            update(Confirmation)
+            .where(Confirmation.id == confirmation.id)
+            .values(high_value_asked_at=now)
+        )
+        db.commit()
+        check_high_value(total)
+    check_high_value(total, high_value_confirmed)
+
+    claimed = db.execute(
+        update(Confirmation)
+        .where(Confirmation.id == confirmation.id, Confirmation.used_at.is_(None))
+        .values(used_at=now)
+    )
+    if claimed.rowcount != 1:  # another call used it first
+        db.rollback()
+        raise _invalid_confirmation()
+
+
+def _new_order(
+    db: Session,
+    user: User,
+    restaurant_id: str,
+    total: int,
+    lines: list[tuple[Dish, int]],
+    confirmation_id: str,
+    now: datetime,
+) -> Order:
+    """Add the order to the session, delivered to `user`. The caller commits."""
+    order = Order(
+        user_id=user.id,
+        restaurant_id=restaurant_id,
+        status=ORDER_PLACED,
+        total=total,
+        address=user.address,
+        city=user.city,
+        lat=user.lat,
+        lng=user.lng,
+        confirmation_id=confirmation_id,
+        created_at=now,
+        items=[
+            OrderItem(
+                dish_id=dish.id,
+                name=sanitize_text(dish.name, dish.restaurant_id),
+                unit_price=dish.price,
+                quantity=quantity,
+            )
+            for dish, quantity in lines
+        ],
+    )
+    db.add(order)
+    return order
+
+
 def preview_order(db: Session, user: User, max_total: int | None = None) -> PreviewOut:
     """`max_total` is the limit the user stated for this request."""
     if max_total is not None and max_total <= 0:
@@ -907,23 +1080,7 @@ def preview_order(db: Session, user: User, max_total: int | None = None) -> Prev
     _check_cart(user, cart)
     total = _cart_total(cart)
     check_budget(total, max_total)
-
-    now = _now()
-    db.execute(
-        delete(Confirmation).where(
-            Confirmation.user_id == user.id, Confirmation.used_at.is_(None)
-        )
-    )
-    confirmation = Confirmation(
-        id=secrets.token_urlsafe(32),
-        user_id=user.id,
-        cart_hash=_cart_hash(cart),
-        delivery_hash=_delivery_hash(user),
-        total=total,
-        created_at=now,
-        expires_at=now + timedelta(seconds=settings.confirmation_ttl_seconds),
-    )
-    db.add(confirmation)
+    confirmation = _issue_confirmation(db, user, _cart_hash(cart), total, _now())
     db.commit()
 
     restaurant = cart.items[0].dish.restaurant
@@ -967,64 +1124,18 @@ def place_order(
     db: Session, user: User, confirmation_id: str, high_value_confirmed: bool = False
 ) -> OrderOut:
     now = _now()
-    confirmation = db.scalar(
-        select(Confirmation).where(
-            Confirmation.id == confirmation_id, Confirmation.user_id == user.id
-        )
-    )
-    if confirmation is None or confirmation.used_at or confirmation.expires_at <= now:
-        raise _invalid_confirmation()
+    confirmation = _load_confirmation(db, user, confirmation_id, now)
     cart = _find_cart(db, user)
     if cart is None or not cart.items:
         raise _invalid_confirmation()
 
     _check_cart(user, cart)  # before the hashes, so the specific reason is reported
     total = _cart_total(cart)
-    if (confirmation.cart_hash, confirmation.delivery_hash, confirmation.total) != (
-        _cart_hash(cart),
-        _delivery_hash(user),
-        total,
-    ):
-        raise _invalid_confirmation()
-
-    if total > settings.high_value_threshold and confirmation.high_value_asked_at is None:
-        # The first call always asks, whatever the flag says.
-        confirmation.high_value_asked_at = now
-        db.commit()
-        check_high_value(total)
-    check_high_value(total, high_value_confirmed)
-
-    claimed = db.execute(
-        update(Confirmation)
-        .where(Confirmation.id == confirmation.id, Confirmation.used_at.is_(None))
-        .values(used_at=now)
+    _claim_confirmation(
+        db, user, confirmation, _cart_hash(cart), total, high_value_confirmed, now
     )
-    if claimed.rowcount != 1:  # another call used it first
-        db.rollback()
-        raise _invalid_confirmation()
-
-    order = Order(
-        user_id=user.id,
-        restaurant_id=cart.restaurant_id,
-        status=ORDER_PLACED,
-        total=total,
-        address=user.address,
-        city=user.city,
-        lat=user.lat,
-        lng=user.lng,
-        confirmation_id=confirmation.id,
-        created_at=now,
-        items=[
-            OrderItem(
-                dish_id=item.dish_id,
-                name=sanitize_text(item.dish.name, item.dish.restaurant_id),
-                unit_price=item.dish.price,
-                quantity=item.quantity,
-            )
-            for item in cart.items
-        ],
-    )
-    db.add(order)
+    lines = [(item.dish, item.quantity) for item in cart.items]
+    order = _new_order(db, user, cart.restaurant_id, total, lines, confirmation.id, now)
     _empty(cart)
     db.commit()
     logger.info("Placed order id=%s for user id=%s", order.id, user.id)
@@ -1184,6 +1295,326 @@ def get_preferences(db: Session, user: User) -> PreferencesOut:
             items=[past(i.dish_id, i.quantity) for i in last.items if i.dish_id in dishes],
         ),
     )
+
+
+# ---------------------------------------------------------------------------
+# Group orders: one restaurant, many people, one host who pays and receives.
+# Each dish is checked against the profile of the person who added it.
+# ---------------------------------------------------------------------------
+
+_MAX_MEMBERS = 10
+_ACTIVE_GROUP = ("OPEN", "LOCKED")
+
+
+def _group_for(db: Session, user: User, group_id: int, host: bool = False) -> GroupOrder:
+    group = db.get(GroupOrder, group_id) if 0 < group_id <= _MAX_INT else None
+    if group is None or all(member.user_id != user.id for member in group.members):
+        # One message for every cause, so it reveals nothing about other groups.
+        raise ServiceError(GroupErrorCode.GROUP_NOT_FOUND, "No such group order")
+    if host and group.host_id != user.id:
+        raise ServiceError(GroupErrorCode.NOT_GROUP_HOST, "Only the host can do that")
+    return group
+
+
+def _group_status(group: GroupOrder, now: datetime) -> str:
+    if group.status in _ACTIVE_GROUP and group.expires_at <= now:
+        return "EXPIRED"
+    return group.status
+
+
+@contextmanager
+def _holding(db: Session, group: GroupOrder, from_statuses: tuple, to_status: str):
+    """Change the group's status and hold its row until commit.
+
+    The update comes before any read of members or items, so a friend's edit
+    cannot slip in while the host locks. Commits on success, else rolls back.
+    """
+    held = db.execute(
+        update(GroupOrder)
+        .where(
+            GroupOrder.id == group.id,
+            GroupOrder.status.in_(from_statuses),
+            GroupOrder.expires_at > _now(),
+        )
+        .values(status=to_status)
+    )
+    if held.rowcount != 1:
+        db.rollback()
+        raise ServiceError(
+            GroupErrorCode.GROUP_NOT_OPEN, "This group order is locked, finished or expired"
+        )
+    db.expire(group)
+    try:
+        yield
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+
+def _group_users(db: Session, group: GroupOrder) -> dict[int, User]:
+    ids = [member.user_id for member in group.members]
+    return {user.id: user for user in db.scalars(select(User).where(User.id.in_(ids)))}
+
+
+def _member_names(group: GroupOrder, users: dict[int, User]) -> dict[int, str]:
+    """A name is user-written text that reaches other members' assistants."""
+    return {
+        member.user_id: sanitize_text(users[member.user_id].name) or f"Friend {number}"
+        for number, member in enumerate(group.members, start=1)
+    }
+
+
+def _group_total(group: GroupOrder) -> int:
+    return sum(item.dish.price * item.quantity for item in group.items)
+
+
+def _group_hash(group: GroupOrder) -> str:
+    """Starts with "group", so no solo cart can ever match it."""
+    return _hash_json(
+        [
+            "group",
+            group.id,
+            group.restaurant_id,
+            sorted([item.user_id, item.dish_id, item.quantity] for item in group.items),
+        ]
+    )
+
+
+def _check_group(db: Session, group: GroupOrder) -> None:
+    users = _group_users(db, group)
+    names = _member_names(group, users)
+    host = users[group.host_id]
+    check_restaurant_open(db.get(Restaurant, group.restaurant_id))
+    for item in group.items:
+        dish = item.dish
+        check_delivery_area(host, dish.restaurant)
+        if dish.restaurant_id != group.restaurant_id:
+            raise ServiceError(
+                ErrorCode.CROSS_RESTAURANT_CONFLICT, "The group mixes two restaurants"
+            )
+        violations = dish_violations(users[item.user_id], dish)
+        if violations:  # the code only: the reason is that member's private profile
+            raise ServiceError(
+                violations[0],
+                f"Dish {dish.id}, added by {names[item.user_id]}, is not allowed for them",
+            )
+
+
+def _group_out(db: Session, user: User, group: GroupOrder) -> GroupOrderOut:
+    """The only builder of GroupOrderOut. Never exposes a member's profile."""
+    users = _group_users(db, group)
+    names = _member_names(group, users)
+    restaurant = db.get(Restaurant, group.restaurant_id)
+    order = db.get(Order, group.order_id) if group.order_id else None
+    paid = {line.dish_id: line.unit_price for line in order.items} if order else {}
+    issues = dict.fromkeys(_restaurant_issues(users[group.host_id], restaurant))  # ordered set
+    items = []
+    for item in group.items:
+        dish = item.dish
+        violations = [code.value for code in dish_violations(users[item.user_id], dish)]
+        issues.update(dict.fromkeys(violations))
+        price = paid.get(dish.id, dish.price)
+        items.append(
+            GroupItemOut(
+                item_id=item.id,
+                dish_id=dish.id,
+                name=sanitize_text(dish.name, dish.restaurant_id),
+                quantity=item.quantity,
+                unit_price=price,
+                line_total=price * item.quantity,
+                member_name=names[item.user_id],
+                mine=item.user_id == user.id,
+                safe=not violations,
+                violations=violations,
+            )
+        )
+    is_host = group.host_id == user.id
+    now = _now()
+    return GroupOrderOut(
+        group_id=group.id,
+        status=_group_status(group, now),
+        restaurant_id=restaurant.id,
+        restaurant_name=sanitize_text(restaurant.name, restaurant.id),
+        is_host=is_host,
+        code=group.code if is_host else None,
+        expires_at=group.expires_at,
+        items=items,
+        my_total=sum(i.line_total for i in items if i.mine),
+        total=sum(i.line_total for i in items),
+        issues=list(issues),
+        order_status=_current_status(order, now) if order else None,
+    )
+
+
+def create_group_order(db: Session, user: User, restaurant_id: str) -> GroupOrderOut:
+    restaurant = db.get(Restaurant, restaurant_id)
+    if restaurant is None:
+        raise ServiceError(CatalogErrorCode.RESTAURANT_NOT_FOUND, "No such restaurant")
+    check_restaurant_open(restaurant)
+    check_delivery_area(user, restaurant)
+    now = _now()
+    group = GroupOrder(
+        host_id=user.id,
+        restaurant_id=restaurant.id,
+        code=secrets.token_urlsafe(16),
+        status="OPEN",
+        created_at=now,
+        expires_at=now + timedelta(seconds=settings.group_ttl_seconds),
+        members=[GroupMember(user_id=user.id, joined_at=now)],
+        items=[],
+    )
+    db.add(group)
+    db.commit()
+    logger.info("Created group order id=%s for user id=%s", group.id, user.id)
+    return _group_out(db, user, group)
+
+
+def join_group_order(db: Session, user: User, code: str) -> GroupOrderOut:
+    """Joining again is harmless, whatever the group's status."""
+    group = db.scalar(select(GroupOrder).where(GroupOrder.code == code.strip()))
+    if group is None:
+        raise ServiceError(GroupErrorCode.GROUP_NOT_FOUND, "No such group order")
+    if all(member.user_id != user.id for member in group.members):
+        try:
+            with _holding(db, group, ("OPEN",), "OPEN"):
+                if len(group.members) >= _MAX_MEMBERS:
+                    raise ServiceError(
+                        GroupErrorCode.GROUP_FULL,
+                        f"This group already has {_MAX_MEMBERS} people",
+                    )
+                group.members.append(GroupMember(user_id=user.id, joined_at=_now()))
+        except IntegrityError:  # a parallel call joined first
+            pass
+    return _group_out(db, user, group)
+
+
+def view_group_order(db: Session, user: User, group_id: int) -> GroupOrderOut:
+    return _group_out(db, user, _group_for(db, user, group_id))
+
+
+def set_group_item(
+    db: Session, user: User, group_id: int, dish_id: str, quantity: int
+) -> GroupOrderOut:
+    """Set the caller's own quantity of a dish; 0 removes it, whatever its safety."""
+    group = _group_for(db, user, group_id)
+    _check_quantity(quantity, lowest=0)
+    dish = db.get(Dish, dish_id)
+    if quantity and dish is None:
+        raise ServiceError(CatalogErrorCode.DISH_NOT_FOUND, "No such dish")
+    with _holding(db, group, ("OPEN",), "OPEN"):
+        item = next(
+            (i for i in group.items if i.user_id == user.id and i.dish_id == dish_id), None
+        )
+        if quantity == 0:
+            if item:
+                group.items.remove(item)
+        else:
+            check_restaurant_open(db.get(Restaurant, group.restaurant_id))
+            if dish.restaurant_id != group.restaurant_id:
+                raise ServiceError(
+                    ErrorCode.CROSS_RESTAURANT_CONFLICT,
+                    f"This group orders from restaurant {group.restaurant_id}",
+                )
+            check_delivery_area(db.get(User, group.host_id), dish.restaurant)
+            check_dish(user, dish)
+            if item:
+                item.quantity = quantity
+            else:
+                group.items.append(
+                    GroupItem(user_id=user.id, dish=dish, dish_id=dish.id, quantity=quantity)
+                )
+    return _group_out(db, user, group)
+
+
+def remove_group_item(db: Session, user: User, group_id: int, item_id: int) -> GroupOrderOut:
+    """The host drops anyone's dish. Already gone is not an error."""
+    group = _group_for(db, user, group_id, host=True)
+    with _holding(db, group, ("OPEN",), "OPEN"):
+        for item in [i for i in group.items if i.id == item_id]:
+            group.items.remove(item)
+    return _group_out(db, user, group)
+
+
+def preview_group_order(
+    db: Session, user: User, group_id: int, max_total: int | None = None
+) -> GroupPreviewOut:
+    """Lock the group, check every dish and issue the confirmation id."""
+    group = _group_for(db, user, group_id, host=True)
+    if max_total is not None and max_total <= 0:
+        raise _invalid("max_total must be above 0")
+    with _holding(db, group, _ACTIVE_GROUP, "LOCKED"):
+        if not group.items:
+            raise _invalid("The group has no dishes yet")
+        _check_group(db, group)
+        total = _group_total(group)
+        check_budget(total, max_total)
+        confirmation = _issue_confirmation(db, user, _group_hash(group), total, _now())
+    restaurant = db.get(Restaurant, group.restaurant_id)
+    origin = _eta_origin(user, restaurant.city)
+    return GroupPreviewOut(
+        **_group_out(db, user, group).model_dump(),
+        confirmation_id=confirmation.id,
+        confirmation_expires_at=confirmation.expires_at,
+        delivery_address=user.address,
+        eta_min=max(
+            calculate_eta(item.dish.prep_minutes, *origin, restaurant.lat, restaurant.lng)
+            for item in group.items
+        ),
+        requires_reconfirmation=total > settings.high_value_threshold,
+    )
+
+
+def unlock_group_order(db: Session, user: User, group_id: int) -> GroupOrderOut:
+    group = _group_for(db, user, group_id, host=True)
+    with _holding(db, group, ("LOCKED",), "OPEN"):
+        # This group's only, so a newer solo preview survives.
+        db.execute(
+            delete(Confirmation).where(
+                Confirmation.user_id == user.id,
+                Confirmation.used_at.is_(None),
+                Confirmation.cart_hash == _group_hash(group),
+            )
+        )
+    return _group_out(db, user, group)
+
+
+def place_group_order(
+    db: Session,
+    user: User,
+    group_id: int,
+    confirmation_id: str,
+    high_value_confirmed: bool = False,
+) -> OrderOut:
+    group = _group_for(db, user, group_id, host=True)
+    now = _now()
+    confirmation = _load_confirmation(db, user, confirmation_id, now)
+    with _holding(db, group, ("LOCKED",), "LOCKED"):
+        _check_group(db, group)
+        total = _group_total(group)
+        _claim_confirmation(
+            db, user, confirmation, _group_hash(group), total, high_value_confirmed, now
+        )
+        lines: dict[str, tuple[Dish, int]] = {}  # one order line per dish
+        for item in group.items:
+            _, quantity = lines.get(item.dish_id, (item.dish, 0))
+            lines[item.dish_id] = (item.dish, quantity + item.quantity)
+        order = _new_order(
+            db, user, group.restaurant_id, total, list(lines.values()), confirmation.id, now
+        )
+        db.flush()  # assigns order.id
+        group.status = "PLACED"
+        group.order_id = order.id
+    logger.info("Placed order id=%s for group id=%s", order.id, group.id)
+    return _order_out(order)
+
+
+def cancel_group_order(db: Session, user: User, group_id: int) -> GroupOrderOut:
+    """Abandon a group that has not been placed. Orders are cancelled with cancel_order."""
+    group = _group_for(db, user, group_id, host=True)
+    with _holding(db, group, _ACTIVE_GROUP, "CANCELLED"):
+        pass
+    return _group_out(db, user, group)
 
 
 # ---------------------------------------------------------------------------

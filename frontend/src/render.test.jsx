@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import CartCard from "./components/CartCard.jsx";
+import { GroupOrderView } from "./components/GroupOrderPage.jsx";
 import MessageBubble from "./components/MessageBubble.jsx";
 import StarterChips from "./components/StarterChips.jsx";
 
@@ -24,4 +25,28 @@ it("renders restaurant and model text as plain text", () => {
 it("offers the usual order only once there is history", () => {
   expect(renderToStaticMarkup(<StarterChips />)).not.toContain("Order my usual");
   expect(renderToStaticMarkup(<StarterChips hasHistory />)).toContain("Order my usual");
+});
+
+const group = (isHost) => ({
+  group_id: 1,
+  status: "OPEN",
+  restaurant_name: EVIL,
+  is_host: isHost,
+  code: isHost ? "secret-code" : null,
+  my_total: 1,
+  total: 1,
+  order_status: null,
+  items: [
+    { item_id: 1, dish_id: "D1", name: EVIL, member_name: EVIL, mine: false, quantity: 1, line_total: 1, safe: true, violations: [] },
+  ],
+});
+
+it("gives the link and checkout to the host only", () => {
+  const view = (isHost) =>
+    renderToStaticMarkup(<GroupOrderView group={group(isHost)} origin="http://app.test" actions={{}} />);
+  for (const text of ["secret-code", "Review order", "Remove", "Cancel group"]) {
+    expect(view(true)).toContain(text);
+    expect(view(false)).not.toContain(text);
+  }
+  expect(view(false)).not.toContain("<img");
 });

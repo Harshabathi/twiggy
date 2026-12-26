@@ -167,3 +167,48 @@ class OrderItem(Base):
     name: Mapped[str] = mapped_column(String(300))  # sanitized
     unit_price: Mapped[int] = mapped_column(Integer)
     quantity: Mapped[int] = mapped_column(Integer)
+
+
+class GroupOrder(Base):
+    """One restaurant, many people's dishes; the host pays and receives."""
+
+    __tablename__ = "group_orders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    host_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    restaurant_id: Mapped[str] = mapped_column(ForeignKey("restaurants.id"))
+    code: Mapped[str] = mapped_column(String(32), unique=True)  # the shared link's secret
+    status: Mapped[str] = mapped_column(String(12))  # OPEN | LOCKED | PLACED | CANCELLED
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime)  # naive UTC
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+
+    members: Mapped[list["GroupMember"]] = relationship(
+        cascade="all, delete-orphan", order_by="GroupMember.id"
+    )
+    items: Mapped[list["GroupItem"]] = relationship(
+        cascade="all, delete-orphan", order_by="GroupItem.id"
+    )
+
+
+class GroupMember(Base):
+    __tablename__ = "group_members"
+    __table_args__ = (UniqueConstraint("group_id", "user_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("group_orders.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    joined_at: Mapped[datetime] = mapped_column(DateTime)  # naive UTC
+
+
+class GroupItem(Base):
+    __tablename__ = "group_items"
+    __table_args__ = (UniqueConstraint("group_id", "user_id", "dish_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("group_orders.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    dish_id: Mapped[str] = mapped_column(ForeignKey("dishes.id"))
+    quantity: Mapped[int] = mapped_column(Integer)
+
+    dish: Mapped[Dish] = relationship()

@@ -142,3 +142,37 @@ def test_history_does_not_pass_filters(client, sessions):
     found = search(client, headers, max_price=price - 1, limit=50)["restaurants"]
 
     assert DISH not in [d["id"] for r in found for d in r["matching_dishes"]]
+
+
+def group_order(sessions, host, friend, host_items, friend_items):
+    """Place a group order at R001 from (dish_id, quantity) pairs."""
+    with sessions() as db:
+        users = [
+            services.resolve_user_from_token(db, h["Authorization"].split()[1])
+            for h in (host, friend)
+        ]
+        group = services.create_group_order(db, users[0], "R001")
+        services.join_group_order(db, users[1], group.code)
+        for user, items in zip(users, (host_items, friend_items)):
+            for dish_id, quantity in items:
+                services.set_group_item(db, user, group.group_id, dish_id, quantity)
+        preview = services.preview_group_order(db, users[0], group.group_id)
+        services.place_group_order(db, users[0], group.group_id, preview.confirmation_id)
+
+
+def test_group_order_counts_only_the_hosts_own_dishes(client, sessions):
+    host, friend = auth(client), auth(client)
+    group_order(sessions, host, friend, [(DISH, 1)], [(DISH, 2), (SECOND, 1)])
+
+    result = preferences(client, host)
+
+    assert result["order_count"] == 1
+    assert [(p["dish"]["id"], p["quantity"]) for p in result["favourite_dishes"]] == [(DISH, 1)]
+    assert [p["dish"]["id"] for p in result["last_order"]["items"]] == [DISH]
+    assert preferences(client, friend)["order_count"] == 0
+
+
+def test_group_order_with_nothing_of_the_hosts_is_not_history(client, sessions):
+    host, friend = auth(client), auth(client)
+    group_order(sessions, host, friend, [], [(SECOND, 1)])
+    assert preferences(client, host)["order_count"] == 0

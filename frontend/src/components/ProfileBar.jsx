@@ -10,8 +10,8 @@ export default function ProfileBar({ user, busy, onSaved, onSignOut }) {
   const [editing, setEditing] = useState(false);
 
   return (
-    <header className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-slate-200 bg-white px-4 py-2">
-      <h1 className="mr-auto font-bold lg:mr-0">
+    <header className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-slate-100 shadow-sm bg-white px-4 py-2">
+      <h1 className="mr-auto text-lg font-extrabold lg:mr-0">
         Twiggy <span className="text-orange-500">Genie</span>
       </h1>
       {/* a row of its own on narrow screens, so the badges are not squeezed */}

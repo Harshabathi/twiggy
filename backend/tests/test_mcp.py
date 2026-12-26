@@ -23,6 +23,13 @@ TOOLS = {
     "track_order",
     "cancel_order",
     "get_preferences",
+    "create_group_order",
+    "join_group_order",
+    "view_group_order",
+    "set_group_item",
+    "preview_group_order",
+    "unlock_group_order",
+    "place_group_order",
 }
 HEADERS = {"Accept": "application/json, text/event-stream"}
 
@@ -111,6 +118,29 @@ def test_order_from_search_to_cancel(mcp, sessions):
     cancelled = ok(mcp, bearer, "cancel_order", order_id=order["order_id"])
     assert cancelled["status"] == "CANCELLED"
     assert "NOT_CANCELLABLE" in error(mcp, bearer, "cancel_order", order_id=order["order_id"])
+
+
+def test_group_order(mcp, sessions):
+    host, friend = token(sessions), token(sessions, allergens=["tree_nut"])
+    group = ok(mcp, host, "create_group_order", restaurant_id="R001")
+    group_id = group["group_id"]
+    ok(mcp, friend, "join_group_order", code=group["code"])
+    blocked = error(mcp, friend, "set_group_item", group_id=group_id, dish_id="D0003", quantity=1)
+    assert "ALLERGEN_VIOLATION" in blocked
+    ok(mcp, friend, "set_group_item", group_id=group_id, dish_id="D0001", quantity=1)
+    assert ok(mcp, host, "view_group_order", group_id=group_id)["total"] == 343
+    assert "NOT_GROUP_HOST" in error(mcp, friend, "preview_group_order", group_id=group_id)
+    ok(mcp, host, "preview_group_order", group_id=group_id)
+    ok(mcp, host, "unlock_group_order", group_id=group_id)
+    preview = ok(mcp, host, "preview_group_order", group_id=group_id)
+    order = ok(
+        mcp,
+        host,
+        "place_group_order",
+        group_id=group_id,
+        confirmation_id=preview["confirmation_id"],
+    )
+    assert order["total"] == 343
 
 
 def test_remove_dish(mcp, sessions):

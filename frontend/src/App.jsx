@@ -4,13 +4,15 @@ import { chatReducer, clearChat, loadChat, saveChat } from "./chatReducer.js";
 import AuthScreen from "./components/AuthScreen.jsx";
 import CartPanel from "./components/CartPanel.jsx";
 import ChatPanel from "./components/ChatPanel.jsx";
+import GroupOrderPage from "./components/GroupOrderPage.jsx";
 import ProfileBar from "./components/ProfileBar.jsx";
+import { captureCode, clearCode, getCode, getGroupId, setGroupId } from "./group.js";
 import { streamChat } from "./sse.js";
 import { primary, secondary } from "./ui.js";
 
 const CART_TOOLS = ["add_to_cart", "update_cart_item"];
 
-function Shell({ user, setUser, onSignOut }) {
+function Shell({ user, setUser, onSignOut, group }) {
   const [chat, dispatch] = useReducer(chatReducer, sessionStorage, loadChat);
   const [cart, setCart] = useState(null);
   const [cartError, setCartError] = useState(null);
@@ -80,6 +82,18 @@ function Shell({ user, setUser, onSignOut }) {
     }
   }
 
+  async function startGroup(restaurantId) {
+    try {
+      const next = await api("/api/group-orders", {
+        method: "POST",
+        body: { restaurant_id: restaurantId },
+      });
+      group.open(next.group_id);
+    } catch (failure) {
+      setCartError(failure.message);
+    }
+  }
+
   async function clearCart() {
     dispatch({ type: "invalidate" });
     await loadCart({ method: "DELETE" });
@@ -111,35 +125,56 @@ function Shell({ user, setUser, onSignOut }) {
           loadCart();
         }}
       />
-      <nav aria-label="Panels" className="flex bg-white lg:hidden">
-        {tab("chat", "Chat")}
-        {tab("cart", chat.preview?.approvable ? "Cart · confirm" : "Cart")}
-      </nav>
-      <main className="grid min-h-0 flex-1 grid-cols-1 grid-rows-1 lg:grid-cols-[3fr_2fr]">
-        <section aria-label="Chat" className={`min-h-0 min-w-0 ${show("chat")}`}>
-          <ChatPanel
-            messages={chat.messages}
-            streaming={chat.streaming}
-            notice={chat.notice}
-            onSend={send}
-            hasHistory={hasHistory}
-          />
-        </section>
-        <aside
-          aria-label="Cart and order"
-          className={`min-h-0 min-w-0 border-slate-200 lg:border-l ${show("cart")}`}
+      {group.error && (
+        <p role="alert" className="bg-amber-50 px-4 py-2 text-sm text-amber-900">
+          Could not join the group order: {group.error}
+        </p>
+      )}
+      {group.id && !group.shown && (
+        <button
+          type="button"
+          className="bg-orange-50 px-4 py-2 text-sm font-semibold text-orange-700"
+          onClick={() => group.open(group.id)}
         >
-          <CartPanel
-            cart={cart}
-            cartError={cartError}
-            preview={chat.preview}
-            streaming={chat.streaming}
-            refreshKey={turns}
-            onClear={clearCart}
-            onConfirm={() => send("yes")}
-          />
-        </aside>
-      </main>
+          Return to group order
+        </button>
+      )}
+      {group.shown ? (
+        <GroupOrderPage key={group.id} groupId={group.id} user={user} onBack={group.back} />
+      ) : (
+        <>
+          <nav aria-label="Panels" className="flex bg-white lg:hidden">
+            {tab("chat", "Chat")}
+            {tab("cart", chat.preview?.approvable ? "Cart · confirm" : "Cart")}
+          </nav>
+          <main className="grid min-h-0 flex-1 grid-cols-1 grid-rows-1 lg:grid-cols-[3fr_2fr]">
+            <section aria-label="Chat" className={`min-h-0 min-w-0 ${show("chat")}`}>
+              <ChatPanel
+                messages={chat.messages}
+                streaming={chat.streaming}
+                notice={chat.notice}
+                onSend={send}
+                hasHistory={hasHistory}
+              />
+            </section>
+            <aside
+              aria-label="Cart and order"
+              className={`min-h-0 min-w-0 border-slate-200 lg:border-l ${show("cart")}`}
+            >
+              <CartPanel
+                cart={cart}
+                cartError={cartError}
+                preview={chat.preview}
+                streaming={chat.streaming}
+                refreshKey={turns}
+                onClear={clearCart}
+                onConfirm={() => send("yes")}
+                onStartGroup={startGroup}
+              />
+            </aside>
+          </main>
+        </>
+      )}
     </div>
   );
 }
@@ -149,13 +184,63 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [error, setError] = useState(null);
   const [attempt, setAttempt] = useState(0);
+  const [code, setCode] = useState(() => {
+    captureCode(window.location, window.history, sessionStorage);
+    return getCode(sessionStorage);
+  });
+  const [groupId, setCurrentGroup] = useState(() => getGroupId(sessionStorage));
+  const [groupShown, setGroupShown] = useState(() => Boolean(getGroupId(sessionStorage)));
+  const [joinError, setJoinError] = useState(null);
+
+  const openGroup = useCallback((id) => {
+    setGroupId(sessionStorage, id);
+    setCurrentGroup(id);
+    setGroupShown(Boolean(id));
+    setJoinError(null);
+  }, []);
+
+  // A link pasted into an open tab changes the hash without reloading.
+  useEffect(() => {
+    const onHash = () => {
+      if (captureCode(window.location, window.history, sessionStorage)) {
+        setCode(getCode(sessionStorage));
+      }
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  useEffect(() => {
+    if (!user || !code) return;
+    let stale = false;
+    const done = () => {
+      clearCode(sessionStorage);
+      setCode(null);
+    };
+    api("/api/group-orders/join", { method: "POST", body: { code } }).then(
+      (joined) => {
+        if (stale) return;
+        openGroup(joined.group_id);
+        done();
+      },
+      (failure) => {
+        if (stale) return;
+        setJoinError(failure.message);
+        done();
+      },
+    );
+    return () => {
+      stale = true;
+    };
+  }, [user, code, openGroup]);
 
   const signOut = useCallback(() => {
     clearToken();
     clearChat(sessionStorage);
     setCurrentToken(null);
     setUser(null);
-  }, []);
+    openGroup(null);
+  }, [openGroup]);
   setUnauthorizedHandler(signOut);
 
   useEffect(() => {
@@ -174,6 +259,7 @@ export default function App() {
   if (!token) {
     return (
       <AuthScreen
+        joining={Boolean(code)}
         onToken={(next) => {
           clearChat(sessionStorage);
           setToken(next);
@@ -203,5 +289,12 @@ export default function App() {
       </main>
     );
   }
-  return <Shell key={token} user={user} setUser={setUser} onSignOut={signOut} />;
+  const group = {
+    id: groupId,
+    shown: groupShown,
+    error: joinError,
+    open: openGroup,
+    back: () => setGroupShown(false),
+  };
+  return <Shell key={token} user={user} setUser={setUser} onSignOut={signOut} group={group} />;
 }

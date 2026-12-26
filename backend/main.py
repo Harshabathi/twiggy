@@ -14,12 +14,14 @@ from .mcp_server import create_mcp_app, create_mcp_server
 from .routers.auth import auth_router, eval_router
 from .routers.cart import cart_router, orders_router
 from .routers.chat import chat_router
+from .routers.group_orders import group_router
 from .routers.restaurants import restaurants_router
 from .services import (
     AuthErrorCode,
     CatalogErrorCode,
     ChatErrorCode,
     ErrorCode,
+    GroupErrorCode,
     ServiceError,
 )
 
@@ -43,6 +45,10 @@ _STATUS = {
     ChatErrorCode.SESSION_NOT_FOUND: 404,
     ChatErrorCode.SESSION_BUSY: 409,
     ChatErrorCode.LLM_UNAVAILABLE: 503,
+    GroupErrorCode.GROUP_NOT_FOUND: 404,
+    GroupErrorCode.NOT_GROUP_HOST: 403,
+    GroupErrorCode.GROUP_NOT_OPEN: 409,
+    GroupErrorCode.GROUP_FULL: 409,
 }
 
 
@@ -71,6 +77,7 @@ app.include_router(restaurants_router)
 app.include_router(cart_router)
 app.include_router(orders_router)
 app.include_router(chat_router)
+app.include_router(group_router)
 app.state.mcp_app = mcp_app
 # Routes, not app.mount("/"): a mount there changes how REST 404s, 405s and slashes behave.
 app.router.routes.extend(Route(route.path, endpoint=mcp_app) for route in mcp_app.routes)

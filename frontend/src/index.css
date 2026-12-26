@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+@theme {
+  --color-orange-500: #fc8019;
+  --color-orange-600: #e46d0a;
+  --color-ink: #02060c;
+}
+
 @layer base {
   body {
     background: var(--color-slate-50);
@@ -9,6 +15,11 @@
   :focus-visible {
     outline: 2px solid var(--color-orange-600);
     outline-offset: 2px;
+  }
+
+  h1,
+  h2 {
+    color: var(--color-ink);
   }
 
   button:enabled {

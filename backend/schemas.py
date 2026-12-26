@@ -205,6 +205,50 @@ class TrackOut(OrderOut):
     next_status_in_seconds: int | None
 
 
+class GroupCreateIn(BaseModel):
+    restaurant_id: str
+
+
+class GroupJoinIn(BaseModel):
+    code: str = Field(max_length=64)
+
+
+class GroupItemOut(BaseModel):
+    item_id: int
+    dish_id: str
+    name: str
+    quantity: int
+    unit_price: int
+    line_total: int
+    member_name: str
+    mine: bool
+    safe: bool  # for the person who added it
+    violations: list[str]
+
+
+class GroupOrderOut(BaseModel):
+    group_id: int
+    status: str  # OPEN | LOCKED | PLACED | CANCELLED | EXPIRED
+    restaurant_id: str
+    restaurant_name: str
+    is_host: bool
+    code: str | None  # host only
+    expires_at: UtcDatetime
+    items: list[GroupItemOut]
+    my_total: int
+    total: int
+    issues: list[str]  # error codes that would block checkout
+    order_status: str | None  # set once placed
+
+
+class GroupPreviewOut(GroupOrderOut):
+    confirmation_id: str
+    confirmation_expires_at: UtcDatetime
+    delivery_address: str | None
+    eta_min: int
+    requires_reconfirmation: bool
+
+
 class PastDish(BaseModel):
     dish: DishOut  # at today's price
     restaurant_id: str

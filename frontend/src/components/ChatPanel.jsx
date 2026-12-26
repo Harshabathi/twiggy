@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { field, primary } from "../ui.js";
+import CategoryRow from "./CategoryRow.jsx";
 import MessageBubble from "./MessageBubble.jsx";
 import StarterChips from "./StarterChips.jsx";
 
@@ -33,12 +34,7 @@ export default function ChatPanel({ messages, streaming, notice, onSend, hasHist
         }}
         className="min-h-0 flex-1 overflow-y-auto p-4"
       >
-        {messages.length === 0 && (
-          <p className="text-sm text-slate-500">
-            Tell Genie what you feel like eating, or pick a sample below. Nothing is ordered until
-            you say yes to a preview.
-          </p>
-        )}
+        {messages.length === 0 && <CategoryRow disabled={streaming} onPick={send} />}
         <ul role="log" aria-live="polite" aria-label="Conversation" className="flex flex-col gap-4">
           {messages.map((message, i) => (
             <MessageBubble
@@ -49,7 +45,7 @@ export default function ChatPanel({ messages, streaming, notice, onSend, hasHist
           ))}
         </ul>
       </div>
-      <div className="border-t border-slate-200 p-3">
+      <div className="border-t border-slate-100 bg-white p-3">
         {notice && (
           <p role="alert" className="mb-2 text-sm text-red-700">
             {notice}
