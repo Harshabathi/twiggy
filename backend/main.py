@@ -1,10 +1,12 @@
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.routing import Route
 
 from .database import Base, SessionLocal, engine
@@ -98,3 +100,14 @@ def validation_error(_: Request, exc: RequestValidationError):
 @app.get("/api/health")
 def health():
     return {"status": "ok"}
+
+
+# The built React app, when present (production). In development Vite serves it.
+_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+
+if _DIST.is_dir():
+    app.mount("/assets", StaticFiles(directory=_DIST / "assets"), name="assets")
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return FileResponse(_DIST / "index.html")

@@ -1,3 +1,5 @@
+import os
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -16,7 +18,8 @@ class Settings(BaseSettings):
     confirmation_ttl_seconds: int = 300
     high_value_threshold: int = 2000
     order_step_seconds: int = Field(30, gt=0)  # simulator time per status
-    public_base_url: str = "http://localhost:8000"  # where clients reach this server
+    # Where clients reach this server. Render sets RENDER_EXTERNAL_URL itself.
+    public_base_url: str = os.getenv("RENDER_EXTERNAL_URL", "http://localhost:8000")
     token_ttl_days: int | None = None  # None: tokens never expire
 
 
