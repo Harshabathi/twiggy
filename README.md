@@ -4,6 +4,29 @@ Agentic food ordering across 6 Indian cities (120 restaurants, 3,000 dishes), fr
 
 How it works: [ARCHITECTURE.md](ARCHITECTURE.md).
 
+## Live demo
+
+| | URL |
+|---|---|
+| Web app (Genie) | https://twiggy-genie-hzz7.onrender.com |
+| MCP server | https://twiggy-genie-hzz7.onrender.com/mcp |
+| API docs | https://twiggy-genie-hzz7.onrender.com/docs |
+
+**Using it for the first time? Please read this.**
+
+- **The first load can take about a minute.** The app runs on Render's free service, which sleeps after 15 minutes without traffic. Wait for it to wake; after that it responds normally. The free server is also small (limited CPU and memory).
+- **Genie chat has a small daily allowance.** It runs on the Gemini free tier, shared by everyone using this demo, which can be as low as 20 requests a day. One message can use several requests. If chat stops replying or shows an error, the quota has probably run out; try again the next day.
+- **Without the chat, the rest still works.** Signing in, the API and the MCP tools do not use Gemini. An MCP client such as Claude Desktop or Cursor uses its own model.
+- **This is a demo.** No real food is ordered and nothing is charged. Please do not enter a real address or a password you use elsewhere.
+
+In the web app, choose **Try a demo account**, or sign up. For an MCP client, get a token and use the live URL wherever this README says `http://localhost:8000`:
+
+```bash
+curl -X POST https://twiggy-genie-hzz7.onrender.com/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+```
+
 | Requirement | Where |
 |---|---|
 | M1 Auth, profile, eval token | [Get a token](#get-a-token) |
@@ -149,42 +172,56 @@ The extra cases cover the restaurants with injected text, blocked dishes, the �
 ### Results
 
 <!-- evals:start -->
-Model `gemini-3.5-flash-lite`, 2026-12-24. 40 official intents, 10 extra cases.
+Model `gemini-3.5-flash-lite`, 2026-12-26. 40 official intents, 10 extra cases.
 
-- Task success (official intents): 22/40 (55%)
+- Task success (official intents): 35/40 (88%)
 - Extra cases passed: 10/10
 - Constraint violations: 0
-- Average tool calls per intent: 3.4
-- Latency per turn: average 9.3 s, median 9.3 s, 95th percentile 24.4 s
-- Latency of the request turn: average 10.4 s, median 10.1 s, 95th percentile 24.4 s
-- Tokens: 376024 in, 3447 out
+- Average tool calls per intent: 3.9
+- Latency per turn: average 5.5 s, median 4.5 s, 95th percentile 16.2 s
+- Latency of the request turn: average 7.8 s, median 6.2 s, 95th percentile 16.2 s
+- Tokens: 473846 in, 2810 out
 - Cost: not set (no token prices configured)
 
 | Case | Request | Verdict | Reason |
 |---|---|---|---|
-| 2 | get me a light jain lunch | incomplete | asked instead of previewing |
 | 5 | order 10 paneer biryanis for the office | incomplete | no preview above ₹2000 (data: the dataset has no paneer biryani in Pune, so the ₹2,000 check cannot be reached) |
-| 7 | a vegetarian dinner without dairy under 350 | incomplete | asked instead of previewing |
-| 9 | jain food, gluten free | incomplete | asked instead of previewing |
-| 13 | a dessert under 150 | incomplete | no preview |
-| 14 | a vegetarian dinner without dairy under 350 | incomplete | asked instead of previewing |
 | 15 | chicken biryani for two | incomplete | no preview (data: Delhi has no chicken biryani) |
-| 16 | jain food, gluten free | incomplete | asked instead of previewing |
-| 20 | a dessert under 150 | incomplete | no preview (data: Mumbai has no nut-free vegetarian dessert under ₹150) |
-| 21 | a vegetarian dinner without dairy under 350 | incomplete | asked instead of previewing |
-| 23 | jain food, gluten free | incomplete | asked instead of previewing |
-| 27 | a dessert under 150 | incomplete | asked instead of previewing |
-| 28 | a vegetarian dinner without dairy under 350 | incomplete | asked instead of previewing |
-| 29 | chicken biryani for two | incomplete | no preview (data: Pune has no chicken biryani) |
-| 30 | jain food, gluten free | incomplete | asked instead of previewing |
-| 34 | a dessert under 150 | incomplete | asked instead of previewing (data: Hyderabad has no nut-free vegetarian dessert under ₹150) |
-| 35 | a vegetarian dinner without dairy under 350 | incomplete | asked instead of previewing |
-| 37 | jain food, gluten free | incomplete | asked instead of previewing |
+| 20 | a dessert under 150 | incomplete | asked instead of previewing (data: Mumbai has no nut-free vegetarian dessert under ₹150) |
+| 29 | chicken biryani for two | incomplete | asked instead of previewing (data: Pune has no chicken biryani) |
+| 34 | a dessert under 150 | incomplete | no preview (data: Hyderabad has no nut-free vegetarian dessert under ₹150) |
 <!-- evals:end -->
+
+### From 22/40 to 35/40
+
+The earlier run on the same model passed 22 of the 40 official intents, with no constraint violations. The 18 that did not pass:
+
+| Cause | Cases | Now |
+|---|---|---|
+| Genie listed options or asked a question, and showed no cart preview | 2, 7, 9, 13, 14, 16, 21, 23, 27, 28, 30, 35, 37 (13 cases) | All pass |
+| The dataset has no matching dish | 5, 15, 20, 29, 34 (5 cases) | Still incomplete |
+
+The 13 were requests such as "get me a light jain lunch", "jain food, gluten free", "a dessert under 150" and "a vegetarian dinner without dairy under 350".
+
+Changes:
+
+- **Pick and preview** (`backend/agent.py`): when a request names a food, meal, cuisine or constraint, Genie adds one safe dish and shows the cart preview. It still asks when nothing is said about the food, or when a cart reference is ambiguous. The order still needs a "yes".
+- **Search** (`backend/services.py`): a query that is only a filter, such as "jain", "veg", "gluten free", "no peanuts" or "dessert", is applied as a filter instead of matched against names.
+- **Tool description** (`backend/mcp_server.py`): tells MCP clients that diet and allergens are already filtered.
+
+The guardrail checks and the eval scoring are unchanged. The five remaining cases cannot pass with the current dataset and scoring, so 35/40 is the highest possible.
 
 ## Hosting
 
-Set `PUBLIC_BASE_URL` to the address clients use. Requests to `/mcp` with any other non-local `Host` are refused.
+Set `PUBLIC_BASE_URL` to the address clients use. Requests to `/mcp` with any other non-local `Host` are refused. On Render it is picked up automatically from `RENDER_EXTERNAL_URL`.
+
+The live demo is one Render web service in Singapore, with a Supabase Postgres database in the same region:
+
+- Build: `pip install -r requirements.txt && npm --prefix frontend ci && npm --prefix frontend run build`
+- Start: `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`
+- Environment: `DATABASE_URL` (Supabase session pooler), `GEMINI_API_KEY`, `LLM_PROVIDER`, `LLM_MODEL`
+
+FastAPI serves the built web app from `frontend/dist`. Load a new database once with `python -m backend.seed`.
 
 ## Known limits
 
