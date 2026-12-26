@@ -539,6 +539,26 @@ def _restaurant_fields(restaurant: Restaurant) -> dict:
     }
 
 
+def _query_as_filter(user: User, query: str, cuisine: str) -> tuple[str, str, bool]:
+    """(query, cuisine, veg only), for a query that names a filter rather than a dish.
+
+    Only drops or narrows: the profile's diet and allergens are filtered in any case.
+    """
+    words = " ".join(query.split())
+    if words in ("veg", "vegetarian"):
+        return "", cuisine, True
+    if words in ("jain", "eggetarian") and words == user.diet:
+        return "", cuisine, False
+    if words in ("dessert", "desserts") and not cuisine:
+        return "", "desserts", False
+    allergen = words.removeprefix("no ") if words.startswith("no ") else words.removesuffix(" free")
+    if allergen != words:
+        named = set(_normalize_allergens([allergen]))
+        if named and named <= set(_normalize_allergens(user.allergens)):
+            return "", cuisine, False
+    return query, cuisine, False
+
+
 def search_restaurants(db: Session, user: User, filters: SearchFilters) -> SearchOut:
     """Open restaurants with at least one safe dish that passes every filter."""
     _validate_filters(filters)
@@ -546,6 +566,8 @@ def search_restaurants(db: Session, user: User, filters: SearchFilters) -> Searc
     max_price = user.budget if filters.max_price is None else filters.max_price
     cuisine = (filters.cuisine or "").strip().casefold()
     query = (filters.query or "").strip().casefold()
+    query, cuisine, query_veg_only = _query_as_filter(user, query, cuisine)
+    veg_only = filters.veg_only or query_veg_only
     origin = _eta_origin(user, city)
 
     restaurants = db.scalars(
@@ -569,7 +591,7 @@ def search_restaurants(db: Session, user: User, filters: SearchFilters) -> Searc
                 continue
             if filters.min_spice is not None and dish.spice_level < filters.min_spice:
                 continue
-            if filters.veg_only and dish.veg_type != "veg":
+            if veg_only and dish.veg_type != "veg":
                 continue
             out = _dish_out(user, restaurant, dish, origin)
             dish_matches = query in out.name.casefold()

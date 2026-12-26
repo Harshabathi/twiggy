@@ -96,7 +96,8 @@ def create_mcp_server(session_factory: sessionmaker[Session]) -> MCPServer:
     ) -> SearchOut:
         """Find open restaurants with dishes that are safe for the user.
 
-        query matches dish or restaurant names. max_price is per dish in rupees and
+        query matches dish or restaurant names. Results already exclude what the user's
+        diet and allergens rule out, so do not search for those. max_price is per dish in rupees and
         defaults to the user's budget. min_spice is 0 to 5. max_eta_min is delivery
         time in minutes. sort is rating, eta or price. city defaults to the user's.
         """
