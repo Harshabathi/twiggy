@@ -110,7 +110,9 @@ Do not commit a real token.
 
 ## Tools
 
-`search_restaurants`, `get_menu`, `add_to_cart`, `update_cart_item`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
+`search_restaurants`, `get_menu`, `add_to_cart`, `update_cart_item`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`, `get_preferences`.
+
+`get_preferences` (REST: `GET /api/orders/preferences`) gives the user's favourite dishes, cuisines and last order, worked out from orders that were not cancelled. When sorting by rating, search puts dishes the user has ordered before first. Past dishes are checked again against the current diet and allergens.
 
 Errors come back as text with a code, for example `ALLERGEN_VIOLATION: Dish D0003 contains one of your allergens`.
 

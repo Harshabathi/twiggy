@@ -581,3 +581,40 @@ def test_openrouter_history():
         "system", "user", "assistant", "tool", "assistant", "tool", "tool",
     ]
     assert messages[2]["tool_calls"][0]["function"]["arguments"] == "{}"
+
+
+# -- past orders ---------------------------------------------------------------
+
+
+async def test_my_usual_ends_at_the_preview(sessions):
+    async with running(sessions) as mcp_app:
+        chat_ = Chat(sessions, mcp_app)
+        with sessions() as db:
+            user = services.resolve_user_from_token(db, chat_.token)
+            services.add_to_cart(db, user, "D0001")
+            preview = services.preview_order(db, user)
+            services.place_order(db, user, preview.confirmation_id)
+        before = order_count(sessions)
+
+        events = await chat_.send("order my usual", tools(use("get_preferences")), ADD, PREVIEW)
+
+        assert "get_preferences" in chat_.model.seen[0][2]
+        assert results(events, "get_preferences")[0]["ok"]
+        assert data(events, "preview")[0]["items"][0]["dish_id"] == "D0001"
+        assert order_count(sessions) == before
+
+
+async def test_first_of_two_conflicts_can_be_agreed(sessions):
+    other = next(d["restaurant_id"] for d in DISHES if d["id"] == OTHER_DISH)
+    first, second = [d["id"] for d in DISHES if d["restaurant_id"] == other][:2]
+    async with running(sessions) as mcp_app:
+        chat_ = Chat(sessions, mcp_app, budget=5000)
+        with sessions() as db:
+            services.add_to_cart(db, services.resolve_user_from_token(db, chat_.token), "D0001")
+        both = tools(use("add_to_cart", dish_id=first), use("add_to_cart", dish_id=second))
+        await chat_.send("same as last time", both, says("Empty your cart first?"))
+
+        agreed = tools(use("add_to_cart", dish_id=first, replace_cart=True))
+        await chat_.send("yes", agreed, PREVIEW)
+
+        assert [i.dish_id for i in chat_.cart().items] == [first]

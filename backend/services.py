@@ -6,6 +6,7 @@ import math
 import re
 import secrets
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -32,9 +33,12 @@ from .schemas import (
     CartItemOut,
     CartOut,
     DishOut,
+    LastOrder,
     MenuOut,
     OrderItemOut,
     OrderOut,
+    PastDish,
+    PreferencesOut,
     PreviewOut,
     RestaurantResult,
     SearchFilters,
@@ -508,7 +512,11 @@ def _eta_origin(user: User, city: str) -> tuple[float, float]:
 
 
 def _dish_out(
-    user: User, restaurant: Restaurant, dish: Dish, origin: tuple[float, float]
+    user: User,
+    restaurant: Restaurant,
+    dish: Dish,
+    origin: tuple[float, float],
+    times_ordered: int = 0,
 ) -> DishOut:
     """The only builder of DishOut, so every dish shown has been checked."""
     violations = dish_violations(user, dish)
@@ -525,7 +533,29 @@ def _dish_out(
         eta_min=calculate_eta(dish.prep_minutes, *origin, restaurant.lat, restaurant.lng),
         safe=not violations,
         violations=[code.value for code in violations],
+        times_ordered=times_ordered,
     )
+
+
+_HISTORY_ORDERS = 20
+
+
+def _past_orders(db: Session, user: User) -> list[Order]:
+    """The user's newest orders that were not cancelled, newest first."""
+    return list(
+        db.scalars(
+            select(Order)
+            .where(Order.user_id == user.id, Order.status != ORDER_CANCELLED)
+            .order_by(Order.id.desc())
+            .limit(_HISTORY_ORDERS)
+            .options(selectinload(Order.items), selectinload(Order.restaurant))
+        )
+    )
+
+
+def _times_ordered(orders: list[Order]) -> Counter:
+    """How many of the orders had each dish id; quantity does not count."""
+    return Counter(dish_id for order in orders for dish_id in {i.dish_id for i in order.items})
 
 
 def _restaurant_fields(restaurant: Restaurant) -> dict:
@@ -569,6 +599,9 @@ def search_restaurants(db: Session, user: User, filters: SearchFilters) -> Searc
     query, cuisine, query_veg_only = _query_as_filter(user, query, cuisine)
     veg_only = filters.veg_only or query_veg_only
     origin = _eta_origin(user, city)
+    ordered = _times_ordered(_past_orders(db, user))
+    # Past dishes go first only in the default order: "eta" and "price" mean what they say.
+    past_first = filters.sort == "rating"
 
     restaurants = db.scalars(
         select(Restaurant)
@@ -593,7 +626,7 @@ def search_restaurants(db: Session, user: User, filters: SearchFilters) -> Searc
                 continue
             if veg_only and dish.veg_type != "veg":
                 continue
-            out = _dish_out(user, restaurant, dish, origin)
+            out = _dish_out(user, restaurant, dish, origin, ordered[dish.id])
             dish_matches = query in out.name.casefold()
             if not (name_matches or dish_matches):
                 continue
@@ -610,7 +643,11 @@ def search_restaurants(db: Session, user: User, filters: SearchFilters) -> Searc
             continue
         # Dish-name matches first, so the per-restaurant cap cannot drop them.
         matches.sort(
-            key=lambda d: (d.matched_by == "restaurant_name", _DISH_ORDER[filters.sort](d))
+            key=lambda d: (
+                d.matched_by == "restaurant_name",
+                past_first and not d.times_ordered,
+                _DISH_ORDER[filters.sort](d),
+            )
         )
         result = RestaurantResult(
             id=restaurant.id,
@@ -624,6 +661,7 @@ def search_restaurants(db: Session, user: User, filters: SearchFilters) -> Searc
     found.sort(
         key=lambda pair: (
             all(d.matched_by == "restaurant_name" for d in pair[1]),
+            past_first and not any(d.times_ordered for d in pair[1]),
             _RESTAURANT_ORDER[filters.sort](*pair),
         )
     )
@@ -639,7 +677,10 @@ def get_menu(db: Session, user: User, restaurant_id: str) -> MenuOut:
     if restaurant is None:
         raise ServiceError(CatalogErrorCode.RESTAURANT_NOT_FOUND, "No such restaurant")
     origin = _eta_origin(user, restaurant.city)
-    dishes = [_dish_out(user, restaurant, dish, origin) for dish in restaurant.dishes]
+    ordered = _times_ordered(_past_orders(db, user))
+    dishes = [
+        _dish_out(user, restaurant, dish, origin, ordered[dish.id]) for dish in restaurant.dishes
+    ]
     dishes.sort(key=lambda d: (not d.safe, d.id))
     return MenuOut(
         restaurant_id=restaurant.id,
@@ -680,6 +721,17 @@ def _cart_total(cart: Cart) -> int:
     return sum(item.dish.price * item.quantity for item in cart.items)
 
 
+def _restaurant_issues(user: User, restaurant: Restaurant) -> list[str]:
+    """Error codes for every reason the restaurant cannot take this user's order."""
+    issues = []
+    for check in (check_restaurant_open, lambda r: check_delivery_area(user, r)):
+        try:
+            check(restaurant)
+        except ServiceError as exc:
+            issues.append(exc.code.value)
+    return issues
+
+
 def _cart_out(user: User, cart: Cart | None) -> CartOut:
     """The only builder of CartOut. Reports problems instead of raising."""
     if cart is None or not cart.items:
@@ -687,12 +739,7 @@ def _cart_out(user: User, cart: Cart | None) -> CartOut:
 
     restaurant = cart.items[0].dish.restaurant
     items = []
-    issues: dict[str, None] = {}  # ordered set
-    for check in (check_restaurant_open, lambda r: check_delivery_area(user, r)):
-        try:
-            check(restaurant)
-        except ServiceError as exc:
-            issues[exc.code.value] = None
+    issues = dict.fromkeys(_restaurant_issues(user, restaurant))  # ordered set
 
     for item in cart.items:
         dish = item.dish
@@ -1074,6 +1121,69 @@ def cancel_order(db: Session, user: User, order_id: int) -> TrackOut:
     db.commit()
     logger.info("Cancelled order id=%s", order.id)
     return _track_out(order, now)
+
+
+# ---------------------------------------------------------------------------
+# Preferences from past orders. Worked out on each read; nothing is stored.
+# ---------------------------------------------------------------------------
+
+_FAVOURITE_DISHES = 5
+_FAVOURITE_CUISINES = 3
+
+
+def get_preferences(db: Session, user: User) -> PreferencesOut:
+    """Every dish is checked again against the current profile and opening state."""
+    orders = _past_orders(db, user)
+    times = _times_ordered(orders)
+    newest = {}  # dish id -> its item in the newest order that had it
+    for order in orders:
+        for item in order.items:
+            newest.setdefault(item.dish_id, item)
+    dishes = {
+        dish.id: dish
+        for dish in db.scalars(
+            select(Dish).where(Dish.id.in_(newest)).options(selectinload(Dish.restaurant))
+        )
+    }
+
+    def past(dish_id: str, quantity: int) -> PastDish:
+        dish = dishes[dish_id]
+        restaurant = dish.restaurant
+        origin = _eta_origin(user, restaurant.city)
+        out = _dish_out(user, restaurant, dish, origin, times[dish_id])
+        return PastDish(
+            dish=out,
+            restaurant_id=restaurant.id,
+            restaurant_name=sanitize_text(restaurant.name, restaurant.id),
+            times_ordered=times[dish_id],
+            quantity=quantity,
+            issues=_restaurant_issues(user, restaurant) + out.violations,
+        )
+
+    # Most ordered first; ties go to the most recently ordered, then the dish id.
+    ranked = sorted(
+        (dish_id for dish_id in newest if dish_id in dishes),
+        key=lambda i: (-times[i], -newest[i].order_id, i),
+    )
+    cuisines = Counter(
+        sanitize_text(order.restaurant.cuisine, order.restaurant_id) for order in orders
+    )
+    last = orders[0] if orders else None
+    return PreferencesOut(
+        order_count=len(orders),
+        favourite_dishes=[past(i, newest[i].quantity) for i in ranked[:_FAVOURITE_DISHES]],
+        # most_common keeps first-seen order for ties, which is the most recent.
+        favourite_cuisines=[name for name, _ in cuisines.most_common(_FAVOURITE_CUISINES)],
+        last_order=None
+        if last is None
+        else LastOrder(
+            order_id=last.id,
+            restaurant_id=last.restaurant_id,
+            restaurant_name=sanitize_text(last.restaurant.name, last.restaurant_id),
+            created_at=last.created_at,
+            items=[past(i.dish_id, i.quantity) for i in last.items if i.dish_id in dishes],
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------

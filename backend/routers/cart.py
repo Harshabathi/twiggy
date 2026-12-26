@@ -63,6 +63,12 @@ def track_latest(user: User = Depends(get_current_user), db: Session = Depends(g
     return services.track_order(db, user)
 
 
+# Before "/{order_id}", which would otherwise take "preferences" as an id.
+@orders_router.get("/preferences", response_model=schemas.PreferencesOut)
+def preferences(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return services.get_preferences(db, user)
+
+
 @orders_router.get("/{order_id}", response_model=schemas.TrackOut)
 def track(order_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return services.track_order(db, user, order_id)

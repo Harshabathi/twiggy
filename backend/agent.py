@@ -79,6 +79,16 @@ Search
   or add it without the user choosing it. With no dish_name match, say no such dish was found,
   and name any restaurant_name matches as places with that word in their name. This does not
   apply when the user named the restaurant: then pick from its dishes.
+Past orders
+These rules apply only when the message says "my usual", "same as last time" or "reorder".
+- Call get_preferences. "my usual" is the first of favourite_dishes with empty issues. "same as
+  last time" is every item of last_order with empty issues, at its quantity; name any left out
+  and why. Add them with add_to_cart, then call preview_order.
+- With no past order, say so and ask what they feel like. If nothing can be ordered now, say why
+  and offer alternatives. Either way add nothing.
+- A constraint stated in the same message beats the past order.
+- On a cart from another restaurant, ask. After a yes, add that dish with replace_cart=true
+  first, then the others.
 """
 _NO_MORE_QUESTIONS = (
     "\nYou asked a question last turn. Do not ask another: proceed with the most "
@@ -342,7 +352,9 @@ class _Turn:
                 if name == "preview_order" and not ok:
                     self.preview_failed = True
                 if code == "CROSS_RESTAURANT_CONFLICT" and name == "add_to_cart":
-                    self.state.pending_cart_conflict = args.get("dish_id")
+                    # The first one: a reorder of several dishes retries that one first.
+                    if self.state.pending_cart_conflict is None:
+                        self.state.pending_cart_conflict = args.get("dish_id")
                 if ok and name == "preview_order":
                     preview = (result, confirmation_id)
                     break  # the turn ends here; later calls in this reply do not run

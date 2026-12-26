@@ -98,6 +98,7 @@ class DishOut(BaseModel):
     safe: bool
     violations: list[str]
     matched_by: Literal["dish_name", "restaurant_name"] | None = None  # search only
+    times_ordered: int = 0  # the user's past orders that had this dish
 
 
 class RestaurantResult(BaseModel):
@@ -202,3 +203,27 @@ class TrackOut(OrderOut):
     cancellable: bool
     next_status: str | None
     next_status_in_seconds: int | None
+
+
+class PastDish(BaseModel):
+    dish: DishOut  # at today's price
+    restaurant_id: str
+    restaurant_name: str
+    times_ordered: int
+    quantity: int  # in the newest order that had it
+    issues: list[str]  # error codes that would stop it being ordered now
+
+
+class LastOrder(BaseModel):
+    order_id: int
+    restaurant_id: str
+    restaurant_name: str
+    created_at: UtcDatetime
+    items: list[PastDish]
+
+
+class PreferencesOut(BaseModel):
+    order_count: int
+    favourite_dishes: list[PastDish]
+    favourite_cuisines: list[str]
+    last_order: LastOrder | None

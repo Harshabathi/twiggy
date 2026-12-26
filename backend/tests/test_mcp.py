@@ -22,6 +22,7 @@ TOOLS = {
     "place_order",
     "track_order",
     "cancel_order",
+    "get_preferences",
 }
 HEADERS = {"Accept": "application/json, text/event-stream"}
 
@@ -104,6 +105,9 @@ def test_order_from_search_to_cancel(mcp, sessions):
     assert tracked["order_id"] == order["order_id"]
     for stamp in (preview["expires_at"], order["created_at"], tracked["created_at"]):
         assert datetime.fromisoformat(stamp).utcoffset() == timedelta(0)
+    usual = ok(mcp, bearer, "get_preferences")
+    assert usual["favourite_dishes"][0]["dish"]["id"] == "D0001"
+    assert usual["last_order"]["items"][0]["quantity"] == 2
     cancelled = ok(mcp, bearer, "cancel_order", order_id=order["order_id"])
     assert cancelled["status"] == "CANCELLED"
     assert "NOT_CANCELLABLE" in error(mcp, bearer, "cancel_order", order_id=order["order_id"])

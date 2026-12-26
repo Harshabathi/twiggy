@@ -5,10 +5,11 @@ const CHIPS = [
   "Track my order",
 ];
 
-export default function StarterChips({ disabled, onPick }) {
+export default function StarterChips({ disabled, onPick, hasHistory }) {
+  const chips = hasHistory ? ["Order my usual", ...CHIPS] : CHIPS;
   return (
     <ul aria-label="Sample requests" className="flex gap-2 overflow-x-auto pb-2">
-      {CHIPS.map((chip) => (
+      {chips.map((chip) => (
         <li key={chip} className="shrink-0">
           <button
             type="button"

@@ -15,6 +15,7 @@ function Shell({ user, setUser, onSignOut }) {
   const [cart, setCart] = useState(null);
   const [cartError, setCartError] = useState(null);
   const [turns, setTurns] = useState(0);
+  const [hasHistory, setHasHistory] = useState(false);
   const [pane, setPane] = useState("chat"); // small screens show one pane
   const sending = useRef(false);
   const cartRequest = useRef(0);
@@ -34,9 +35,18 @@ function Shell({ user, setUser, onSignOut }) {
     }
   }, []);
 
+  // Only decides whether to offer "my usual", so a failure is ignored.
+  const loadPreferences = useCallback(() => {
+    api("/api/orders/preferences").then(
+      (next) => setHasHistory(next.order_count > 0),
+      () => {},
+    );
+  }, []);
+
   useEffect(() => {
     loadCart();
-  }, [loadCart]);
+    loadPreferences();
+  }, [loadCart, loadPreferences]);
 
   function onEvent(event, data) {
     dispatch({ type: "event", event, data });
@@ -65,6 +75,7 @@ function Shell({ user, setUser, onSignOut }) {
     } finally {
       sending.current = false;
       loadCart();
+      loadPreferences();
       setTurns((n) => n + 1);
     }
   }
@@ -111,6 +122,7 @@ function Shell({ user, setUser, onSignOut }) {
             streaming={chat.streaming}
             notice={chat.notice}
             onSend={send}
+            hasHistory={hasHistory}
           />
         </section>
         <aside

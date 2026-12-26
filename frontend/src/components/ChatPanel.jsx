@@ -3,7 +3,7 @@ import { field, primary } from "../ui.js";
 import MessageBubble from "./MessageBubble.jsx";
 import StarterChips from "./StarterChips.jsx";
 
-export default function ChatPanel({ messages, streaming, notice, onSend }) {
+export default function ChatPanel({ messages, streaming, notice, onSend, hasHistory }) {
   const [draft, setDraft] = useState("");
   const scroller = useRef(null);
   const atBottom = useRef(true);
@@ -55,7 +55,7 @@ export default function ChatPanel({ messages, streaming, notice, onSend }) {
             {notice}
           </p>
         )}
-        <StarterChips disabled={streaming} onPick={send} />
+        <StarterChips disabled={streaming} onPick={send} hasHistory={hasHistory} />
         <form
           className="flex gap-2"
           onSubmit={(e) => {
