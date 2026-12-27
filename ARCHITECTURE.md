@@ -26,7 +26,7 @@ The web app never calls `/mcp` itself. Its chat goes to `/api/chat`, whose agent
 | Path | Role |
 |---|---|
 | `backend/services.py` | All business logic and guardrails |
-| `backend/mcp_server.py` | Nine typed MCP tools and token checking; thin wrappers |
+| `backend/mcp_server.py` | 17 typed MCP tools and token checking; thin wrappers |
 | `backend/routers/` | REST and SSE routes; thin wrappers |
 | `backend/agent.py` | One Genie turn: which tool may be called when |
 | `backend/llm.py` | Gemini and OpenRouter behind one interface |
@@ -117,9 +117,46 @@ The worst a successful injection can do is change the cart or the reply, which t
 
 Conversation history is stored on the server, so a client cannot forge earlier turns.
 
-## Data
+## Data model
 
-`restaurants`, `dishes`, `users`, `auth_tokens`, `carts`, `cart_items`, `confirmations`, `orders`, `order_items`, `chat_sessions`, `group_orders`, `group_members`, `group_items`. Models are written to work on SQLite and PostgreSQL; only SQLite has been tested.
+```mermaid
+erDiagram
+    restaurants ||--o{ dishes : serves
+    users ||--o{ auth_tokens : "signs in with"
+    users ||--o| carts : has
+    restaurants |o--o{ carts : "fills from"
+    carts ||--o{ cart_items : holds
+    dishes ||--o{ cart_items : "added as"
+    users ||--o{ confirmations : "is issued"
+    users ||--o{ chat_sessions : chats
+    users ||--o{ orders : places
+    restaurants ||--o{ orders : receives
+    confirmations ||--o| orders : "used by"
+    orders ||--o{ order_items : contains
+    dishes ||--o{ order_items : "ordered as"
+    users ||--o{ group_orders : hosts
+    restaurants ||--o{ group_orders : supplies
+    group_orders ||--o{ group_members : has
+    users ||--o{ group_members : joins
+    group_orders ||--o{ group_items : collects
+    users ||--o{ group_items : adds
+    dishes ||--o{ group_items : "added as"
+    group_orders |o--o| orders : becomes
+```
+
+| Table | Key fields |
+|---|---|
+| `restaurants` | city, cuisine, location, rating, `open_hours`, `is_open`, description (untrusted) |
+| `dishes` | `veg_type`, `jain_friendly`, `allergens`, spice level, price, prep minutes, rating |
+| `users` | email and password hash (empty for eval users), address, city, diet, allergens, budget |
+| `auth_tokens` | SHA-256 hash of the token, expiry |
+| `carts`, `cart_items` | one cart per user, one restaurant per cart, one row per dish |
+| `confirmations` | cart hash, delivery hash, total, expiry, `used_at`, `high_value_asked_at` |
+| `orders`, `order_items` | total, delivery address copy, unique confirmation id, dish name and price as ordered |
+| `chat_sessions` | history, pending confirmation, spend limit stated in chat |
+| `group_orders`, `group_members`, `group_items` | host, share code, status, expiry; each item records who added it |
+
+The schema is in [`backend/models.py`](backend/models.py) and works with SQLite and PostgreSQL. The tests use SQLite; the live demo uses Supabase PostgreSQL.
 
 Delivery ETA is preparation time plus straight-line distance at 20 km/h.
 
@@ -129,8 +166,23 @@ Order status (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVE
 
 `backend/evals/run_evals.py` runs the app in-process on a temporary database and drives each intent through `/api/chat`. `scoring.py` judges the result from the dataset and API responses and imports nothing from `services.py`, so a guardrail bug cannot hide itself. See the [README](README.md#evals).
 
+## Trade-offs
+
+| Choice | Why | Cost |
+|---|---|---|
+| Rules in `services.py`, not in the prompt | Same result for every model and client, and testable | Each new rule needs code |
+| One FastAPI process for REST, MCP and the web app | One deployment, one set of rules | They scale and fail together |
+| SQLite locally, PostgreSQL when hosted | No setup for development and evals | Database differences are not covered by the tests |
+| Opaque Bearer tokens, no OAuth | Simple, and enough for MCP clients that send headers | Clients that need OAuth cannot connect |
+| The server places Genie's order, only on a plain "yes" | The model cannot order by itself | "Yes, but..." needs another turn; only English and "haan" are recognised |
+| Order status computed from the order's age | No background worker to run | Status is simulated, not reported by a kitchen |
+| ETA from straight-line distance at 20 km/h | No maps service or key | Ignores roads and traffic |
+| Sanitizing restaurant text, plus nothing acting on it | Safety holds even if a phrase is missed | The filter alone can miss injections |
+| Free hosting and free LLM tier | No cost for a demo | Slow first load and a small daily chat quota |
+
 ## Limits
 
 - Stated allergies, diets, spend limits and "yes" are recognised in English (and "haan") only.
 - No OAuth: a client must be able to send a fixed token.
-- No deployment configuration is included. Set `PUBLIC_BASE_URL` when hosting.
+- An outside assistant could preview and place in one turn; above ₹2,000 a second call is required.
+- Set `PUBLIC_BASE_URL` when hosting. See [Hosting](README.md#hosting).

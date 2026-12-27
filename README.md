@@ -14,7 +14,7 @@ How it works: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 **Using it for the first time? Please read this.**
 
-- **The first load can take about a minute.** The app runs on Render's free service, which sleeps after 15 minutes without traffic. Wait for it to wake; after that it responds normally. The free server is also small (limited CPU and memory).
+- **The first load can take about a minute.** The app runs on Render's free service, which sleeps after 15 minutes without traffic. Wait for it to wake; after that it responds normally. A 502 error during this time means it is still waking: wait a minute and reload. The free server is also small (limited CPU and memory).
 - **Genie chat has a small daily allowance.** It runs on the Gemini free tier, shared by everyone using this demo, which can be as low as 20 requests a day. One message can use several requests. If chat stops replying or shows an error, the quota has probably run out; try again the next day.
 - **Without the chat, the rest still works.** Signing in, the API and the MCP tools do not use Gemini. An MCP client such as Claude Desktop or Cursor uses its own model.
 - **This is a demo.** No real food is ordered and nothing is charged. Please do not enter a real address or a password you use elsewhere.
@@ -27,16 +27,35 @@ curl -X POST https://twiggy-genie-hzz7.onrender.com/api/eval/token \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
 
-| Requirement | Where |
-|---|---|
-| M1 Auth, profile, eval token | [Get a token](#get-a-token) |
-| M2 Commerce API, order simulator | `backend/routers/`, interactive docs at `/docs` |
-| M3 MCP server | [Connect an MCP client](#connect-an-mcp-client) |
-| M4 Genie agent | [Genie chat](#genie-chat), [web app](#run-the-web-app) |
-| M5 Guardrails in code | [ARCHITECTURE.md](ARCHITECTURE.md#guardrails) |
-| M6 Evals | [Evals](#evals) |
+## Test logins
 
-## Run the server
+For the [live demo](https://twiggy-genie-hzz7.onrender.com). Choose **Sign in** and use one of these:
+
+| Email | Password | Profile |
+|---|---|---|
+| `veg.tester@example.com` | `TwiggyTest2026` | Veg, peanut allergy, Bengaluru, ₹500 |
+| `nonveg.tester@example.com` | `TwiggyTest2026` | Non-veg, no allergies, Hyderabad, ₹1,500 |
+
+These accounts are shared, so the cart, orders or profile may have been changed by another visitor. For a clean account, choose **Try demo account** or sign up. On a local server these logins do not exist until you sign up with them.
+
+## Feature status
+
+| Requirement | Status | Where |
+|---|---|---|
+| M1 Auth, profile, eval token | Done | [Get a token](#get-a-token) |
+| M2 Commerce API, order simulator | Done (order status is simulated) | `backend/routers/`, interactive docs at `/docs` |
+| M3 MCP server | Done | [Connect an MCP client](#connect-an-mcp-client) |
+| M4 Genie agent | Done (needs an LLM key; English only) | [Genie chat](#genie-chat), [web app](#run-the-web-app) |
+| M5 Guardrails in code | Done | [ARCHITECTURE.md](ARCHITECTURE.md#guardrails) |
+| M6 Evals | Done: 35/40 official intents, 0 violations | [Evals](#evals) |
+| Extra: preference memory | Done | [Tools](#tools) |
+| Extra: group orders | Done in the web app, MCP and REST; not in Genie chat | [Group orders](#group-orders) |
+| OAuth sign-in | Not built | [Known limits](#known-limits) |
+| Real payment and delivery | Not built (demo) | |
+
+## Setup
+
+### Server
 
 You need Python 3.11 or newer, and Node.js 18 or newer for the web app.
 
@@ -247,6 +266,19 @@ The live demo is one Render web service in Singapore, with a Supabase Postgres d
 - Environment: `DATABASE_URL` (Supabase session pooler), `GEMINI_API_KEY`, `LLM_PROVIDER`, `LLM_MODEL`
 
 FastAPI serves the built web app from `frontend/dist`. Load a new database once with `python -m backend.seed`.
+
+## AI usage log
+
+**AI inside the product.** Genie chat calls a tool-calling model (Gemini by default, or one through OpenRouter). The eval results above used `gemini-3.5-flash-lite`. The model only suggests actions; the rules are enforced in Python.
+
+**AI used to build it.** The code was written with Claude Code (Anthropic) as a coding assistant. Each feature has a written spec in `.claude/specs/` and, for all but the first, a plan in `.claude/plans/`. Commits from 2026-12-26 are marked `Co-Authored-By: Claude Sonnet 5.6`.
+
+| Date | Work | Spec |
+|---|---|---|
+| 2026-12-23 to 24 | Seed data, auth, guardrails, search, cart and checkout, order simulator, MCP server, Genie chat | 01 to 04 |
+| 2026-12-24 | Web app and eval harness | 05, 06 |
+| 2026-12-26 | Better eval accuracy (22/40 to 35/40), hosting on Render and Supabase | 07 |
+| 2026-12-26 | Preference memory, group orders, frontend restyle | 08, 09 |
 
 ## Known limits
 
